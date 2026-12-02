@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScrapBox — Rust 桌面战术伴侣与实时多语通信套件</title>
+  <meta name="description" content="Lightweight Desktop Tactical Companion & Real-Time Translation Suite for Rust. Stateless Rust+ relay, bidirectional chat translation, and world event telemetry." />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --bg-elev: #12151b;
+      --bg-card: #151921;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --text: #eef1f6;
+      --text-muted: #939cab;
+      --text-dim: #646d7d;
+      --accent: #e05a2b;
+      --accent-hover: #ee6838;
+      --accent-soft: rgba(224, 90, 43, 0.14);
+      --ok: #38b37a;
+      --mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { scroll-behavior: smooth; background: var(--bg); color: var(--text); font-family: var(--sans); }
+
+    body {
+      min-height: 100vh;
+      line-height: 1.6;
+      background:
+        radial-gradient(900px 420px at 50% -120px, rgba(224, 90, 43, 0.15), transparent 70%),
+        linear-gradient(180deg, #0b0d10 0%, #0e1116 100%);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(11, 13, 16, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand img { width: 30px; height: 30px; border-radius: 7px; }
+
+    .ver-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(224, 90, 43, 0.28);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .nav-right { display: flex; align-items: center; gap: 14px; }
+
+    .nav-link {
+      font-size: 13.5px;
+      color: var(--text-muted);
+      transition: color 0.15s ease;
+    }
+
+    .nav-link:hover { color: var(--text); }
+
+    .lang-switch {
+      display: inline-flex;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 2px;
+    }
+
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .lang-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 84px 0 64px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      padding: 5px 13px;
+      border-radius: 999px;
+      margin-bottom: 22px;
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+
+    .hero h1 {
+      font-size: clamp(30px, 4.6vw, 48px);
+      line-height: 1.16;
+      letter-spacing: -0.025em;
+      max-width: 820px;
+      margin: 0 auto 18px;
+    }
+
+    .hero p {
+      font-size: clamp(15px, 1.8vw, 17.5px);
+      color: var(--text-muted);
+      max-width: 720px;
+      margin: 0 auto 34px;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 14.5px;
+      font-weight: 600;
+      padding: 12px 24px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      cursor: pointer;
+    }
+
+    .btn:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 8px 26px rgba(224, 90, 43, 0.25);
+    }
+
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: var(--bg-elev);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover { background: #1a1e26; }
+
+    .meta-bar {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px 18px;
+      font-size: 12.5px;
+      color: var(--text-dim);
+    }
+
+    .sha-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+      padding: 7px 12px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      max-width: 100%;
+    }
+
+    .sha-val {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 440px;
+    }
+
+    .copy-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Sections */
+    section { padding: 48px 0; border-top: 1px solid var(--border); }
+
+    .sec-head { margin-bottom: 28px; }
+
+    .sec-head h2 {
+      font-size: 22px;
+      letter-spacing: -0.015em;
+      margin-bottom: 6px;
+    }
+
+    .sec-head p { font-size: 14px; color: var(--text-muted); }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 24px;
+      transition: border-color 0.15s ease;
+    }
+
+    .card:hover { border-color: var(--border-strong); }
+
+    .card-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 8px;
+    }
+
+    .card h3 { font-size: 16.5px; margin-bottom: 8px; }
+
+    .card p { font-size: 13.8px; color: var(--text-muted); }
+
+    /* Steps */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 10px;
+    }
+
+    /* Specs Table */
+    .spec-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      font-size: 13.8px;
+    }
+
+    .spec-table th,
+    .spec-table td {
+      padding: 13px 18px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .spec-table tr:last-child th,
+    .spec-table tr:last-child td { border-bottom: 0; }
+
+    .spec-table th {
+      width: 220px;
+      color: var(--text-muted);
+      font-weight: 500;
+      background: rgba(255, 255, 255, 0.015);
+    }
+
+    .spec-table code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--text);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 32px 0 44px;
+      font-size: 13px;
+      color: var(--text-dim);
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .footer-links { display: flex; gap: 18px; }
+    .footer-links a:hover { color: var(--text); }
+
+    @media (max-width: 760px) {
+      .grid-4, .steps { grid-template-columns: 1fr; }
+      .hide-sm { display: none; }
+      .sha-val { max-width: 190px; }
+      .spec-table th { width: 130px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <img src="logo.png" alt="ScrapBox" />
+        <span>ScrapBox</span>
+        <span class="ver-pill">v0.3.0</span>
+      </div>
+      <div class="nav-right">
+        <a class="nav-link hide-sm" href="#capabilities" data-i18n="nav_features">核心能力</a>
+        <a class="nav-link hide-sm" href="#specs" data-i18n="nav_specs">技术规格</a>
+        <a class="nav-link" href="https://github.com/jnie49964-dotcom/ScrapBox" target="_blank" rel="noopener">GitHub</a>
+        <div class="lang-switch" role="group" aria-label="Language Switch">
+          <button type="button" class="lang-btn active" id="btn-zh" onclick="setLang('zh')">中文</button>
+          <button type="button" class="lang-btn" id="btn-en" onclick="setLang('en')">EN</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="hero">
+      <div class="eyebrow">
+        <span class="eyebrow-dot"></span>
+        <span data-i18n="hero_badge">原生桌面套件 · 官方 Rust+ 协议通信 · 非商业开源</span>
+      </div>
+      <h1 data-i18n="hero_title">面向《Rust》的轻量战术伴侣与实时双语通信套件</h1>
+      <p data-i18n="hero_desc">
+        将无状态 Rust+ 配对中继、混合架构神经网络翻译、游戏内频道双向互译、世界事件监测与玩家档案查询集成于不足 7 MB 的原生客户端中，不注入游戏进程、零服务端凭据留存。
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.3.0.exe">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span data-i18n="cta_download">下载 Windows 安装包 (v0.3.0)</span>
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/jnie49964-dotcom/ScrapBox" target="_blank" rel="noopener">
+          <span data-i18n="cta_repo">查看 GitHub 源码</span>
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/jnie49964-dotcom/ScrapBox/releases/tag/v0.3.0" target="_blank" rel="noopener">
+          <span data-i18n="cta_release">版本说明与离线模型</span>
+        </a>
+      </div>
+      <div class="meta-bar">
+        <span data-i18n="meta_os">系统要求：Windows 10 / 11 (x64)</span>
+        <span>·</span>
+        <span data-i18n="meta_size">安装包体积：3.97 MB</span>
+        <span>·</span>
+        <span data-i18n="meta_lic">许可证：PolyForm Noncommercial 1.0.0</span>
+      </div>
+      <div>
+        <div class="sha-box">
+          <span>SHA-256:</span>
+          <span class="sha-val" id="sha-text">e4ef71f0abf56367b63ff7b67563b638ada311e9f337cf431295bfe518968674</span>
+          <button type="button" class="copy-btn" id="copy-btn" onclick="copySha()" data-i18n="btn_copy">复制</button>
+        </div>
+      </div>
+    </div>
+
+    <section id="capabilities">
+      <div class="sec-head">
+        <h2 data-i18n="sec_cap_title">核心架构与能力</h2>
+        <p data-i18n="sec_cap_sub">围绕跨语种团队协作与全天候服况感知设计的四项核心模块。</p>
+      </div>
+      <div class="grid-4">
+        <article class="card">
+          <div class="card-tag">01 / CONNECTIVITY</div>
+          <h3 data-i18n="c1_title">无状态 Rust+ 配对与连接中继</h3>
+          <p data-i18n="c1_desc">支持受限网络环境下的云端 SSE 配对流与 WebSocket 自动降级隧道；内置启动自动重连、指数退避恢复及多服务器凭据独立隔离管理。</p>
+        </article>
+        <article class="card">
+          <div class="card-tag">02 / TRANSLATION</div>
+          <h3 data-i18n="c2_title">混合架构中英双向实时互译</h3>
+          <p data-i18n="c2_desc">自动识别中英文方向并保留地图网格坐标与战术术语；支持本机 1.8B Q5_K_M 离线模型（可切换 GPU 加速或纯 CPU 零显存模式）与云端智能回退。</p>
+        </article>
+        <article class="card">
+          <div class="card-tag">03 / TELEMETRY</div>
+          <h3 data-i18n="c3_title">世界事件与售卖机库存遥测</h3>
+          <p data-i18n="c3_desc">实时捕捉货船、巡逻直升机、空投、锁定箱刷新，监控指定物品售卖机上架与小队成员在线、阵亡及离线动态，支持自定义指令前缀播报。</p>
+        </article>
+        <article class="card">
+          <div class="card-tag">04 / RUNTIME</div>
+          <h3 data-i18n="c4_title">轻量原生壳与严格安全边界</h3>
+          <p data-i18n="c4_desc">基于 Rust + WebView2 构建，支持中/英/俄界面自动跟随系统语言；内置本地回环 CSRF 防护、Job Object 进程托管与托盘快捷模型启停。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="workflow">
+      <div class="sec-head">
+        <h2 data-i18n="sec_step_title">快速部署流程</h2>
+        <p data-i18n="sec_step_sub">三步完成客户端安装、服务器配对与离线引擎启用。</p>
+      </div>
+      <div class="steps">
+        <div class="card">
+          <div class="step-num">1</div>
+          <h3 data-i18n="s1_title">安装桌面客户端</h3>
+          <p data-i18n="s1_desc">运行 ScrapBox-Setup-v0.3.0.exe 完成向导安装，无需管理员提权，配置与模型独立存放于本地用户目录。</p>
+        </div>
+        <div class="card">
+          <div class="step-num">2</div>
+          <h3 data-i18n="s2_title">一键配对游戏服务器</h3>
+          <p data-i18n="s2_desc">首次完成 Steam 登录授权后，在游戏内按 ESC → Rust+ → 点击「与服务器配对」即可自动连入并记忆该服务器。</p>
+        </div>
+        <div class="card">
+          <div class="step-num">3</div>
+          <h3 data-i18n="s3_title">按需启用离线或混合翻译</h3>
+          <p data-i18n="s3_desc">可直接使用云端/混合模式，或在「模型升级」页一键拉取 1.21 GB 离线三语权重，自由选择 GPU 或纯 CPU 推理。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="specs">
+      <div class="sec-head">
+        <h2 data-i18n="sec_spec_title">技术规格</h2>
+        <p data-i18n="sec_spec_sub">发行版本构件与运行环境参数明细。</p>
+      </div>
+      <table class="spec-table">
+        <tbody>
+          <tr>
+            <th data-i18n="sp_k1">当前发行版本</th>
+            <td><code>v0.3.0 (2026-12-02)</code></td>
+          </tr>
+          <tr>
+            <th data-i18n="sp_k2">支持平台与界面语言</th>
+            <td data-i18n="sp_v2">Windows 10 / 11 (x64) · 自动适配简体中文 / English / Русский</td>
+          </tr>
+          <tr>
+            <th data-i18n="sp_k3">客户端技术栈</th>
+            <td><code>Rust (Tokio / Hyper / Wry) + Preact + TypeScript</code></td>
+          </tr>
+          <tr>
+            <th data-i18n="sp_k4">可选本机离线模型</th>
+            <td data-i18n="sp_v4"><code>scrapbox-mt-v3-q5_k_m.gguf</code> (1.8B · 1.21 GB · GPU 显存约 1.6–2.0 GB 或纯 CPU 0 显存)</td>
+          </tr>
+          <tr>
+            <th data-i18n="sp_k5">安全与合规机制</th>
+            <td data-i18n="sp_v5">仅通过官方 Rust+ WebSocket / FCM 协议通信，零游戏内存读写，中继层零凭据落盘</td>
+          </tr>
+          <tr>
+            <th data-i18n="sp_k6">开源许可协议</th>
+            <td data-i18n="sp_v6">PolyForm Noncommercial License 1.0.0（允许个人使用、审查与贡献；严禁任何商业用途）</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div data-i18n="footer_copy">ScrapBox · 基于 PolyForm Noncommercial License 1.0.0 开放源码（严禁商用）</div>
+      <div class="footer-links">
+        <a href="https://github.com/jnie49964-dotcom/ScrapBox" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/jnie49964-dotcom/ScrapBox/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const I18N = {
+      zh: {
+        doc_title: 'ScrapBox — Rust 桌面战术伴侣与实时多语通信套件',
+        nav_features: '核心能力',
+        nav_specs: '技术规格',
+        hero_badge: '原生桌面套件 · 官方 Rust+ 协议通信 · 非商业开源',
+        hero_title: '面向《Rust》的轻量战术伴侣与实时双语通信套件',
+        hero_desc: '将无状态 Rust+ 配对中继、混合架构神经网络翻译、游戏内频道双向互译、世界事件监测与玩家档案查询集成于不足 7 MB 的原生客户端中，不注入游戏进程、零服务端凭据留存。',
+        cta_download: '下载 Windows 安装包 (v0.3.0)',
+        cta_repo: '查看 GitHub 源码',
+        cta_release: '版本说明与离线模型',
+        meta_os: '系统要求：Windows 10 / 11 (x64)',
+        meta_size: '安装包体积：3.97 MB',
+        meta_lic: '许可证：PolyForm Noncommercial 1.0.0',
+        btn_copy: '复制',
+        btn_copied: '已复制',
+        sec_cap_title: '核心架构与能力',
+        sec_cap_sub: '围绕跨语种团队协作与全天候服况感知设计的四项核心模块。',
+        c1_title: '无状态 Rust+ 配对与连接中继',
+        c1_desc: '支持受限网络环境下的云端 SSE 配对流与 WebSocket 自动降级隧道；内置启动自动重连、指数退避恢复及多服务器凭据独立隔离管理。',
+        c2_title: '混合架构中英双向实时互译',
+        c2_desc: '自动识别中英文方向并保留地图网格坐标与战术术语；支持本机 1.8B Q5_K_M 离线模型（可切换 GPU 加速或纯 CPU 零显存模式）与云端智能回退。',
+        c3_title: '世界事件与售卖机库存遥测',
+        c3_desc: '实时捕捉货船、巡逻直升机、空投、锁定箱刷新，监控指定物品售卖机上架与小队成员在线、阵亡及离线动态，支持自定义指令前缀播报。',
+        c4_title: '轻量原生壳与严格安全边界',
+        c4_desc: '基于 Rust + WebView2 构建，支持中/英/俄界面自动跟随系统语言；内置本地回环 CSRF 防护、Job Object 进程托管与托盘快捷模型启停。',
+        sec_step_title: '快速部署流程',
+        sec_step_sub: '三步完成客户端安装、服务器配对与离线引擎启用。',
+        s1_title: '安装桌面客户端',
+        s1_desc: '运行 ScrapBox-Setup-v0.3.0.exe 完成向导安装，无需管理员提权，配置与模型独立存放于本地用户目录。',
+        s2_title: '一键配对游戏服务器',
+        s2_desc: '首次完成 Steam 登录授权后，在游戏内按 ESC → Rust+ → 点击「与服务器配对」即可自动连入并记忆该服务器。',
+        s3_title: '按需启用离线或混合翻译',
+        s3_desc: '可直接使用云端/混合模式，或在「模型升级」页一键拉取 1.21 GB 离线三语权重，自由选择 GPU 或纯 CPU 推理。',
+        sec_spec_title: '技术规格',
+        sec_spec_sub: '发行版本构件与运行环境参数明细。',
+        sp_k1: '当前发行版本',
+        sp_k2: '支持平台与界面语言',
+        sp_v2: 'Windows 10 / 11 (x64) · 自动适配简体中文 / English / Русский',
+        sp_k3: '客户端技术栈',
+        sp_k4: '可选本机离线模型',
+        sp_v4: 'scrapbox-mt-v3-q5_k_m.gguf (1.8B · 1.21 GB · GPU 显存约 1.6–2.0 GB 或纯 CPU 0 显存)',
+        sp_k5: '安全与合规机制',
+        sp_v5: '仅通过官方 Rust+ WebSocket / FCM 协议通信，零游戏内存读写，中继层零凭据落盘',
+        sp_k6: '开源许可协议',
+        sp_v6: 'PolyForm Noncommercial License 1.0.0（允许个人使用、审查与贡献；严禁任何商业用途）',
+        footer_copy: 'ScrapBox · 基于 PolyForm Noncommercial License 1.0.0 开放源码（严禁商用）'
+      },
+      en: {
+        doc_title: 'ScrapBox — Tactical Companion & Real-Time Translation Suite for Rust',
+        nav_features: 'Capabilities',
+        nav_specs: 'Specifications',
+        hero_badge: 'Native Desktop Suite · Official Rust+ Protocol · Noncommercial Source-Available',
+        hero_title: 'Lightweight Tactical Companion & Real-Time Translation Suite for Rust',
+        hero_desc: 'Consolidates stateless Rust+ pairing relay, hybrid neural translation, bidirectional in-game chat translation, world event telemetry, and player lookup into a sub-7 MB native client—zero game memory access, zero server-side credential storage.',
+        cta_download: 'Download for Windows (v0.3.0)',
+        cta_repo: 'View Source on GitHub',
+        cta_release: 'Release Notes & Offline Model',
+        meta_os: 'OS: Windows 10 / 11 (x64)',
+        meta_size: 'Installer Size: 3.97 MB',
+        meta_lic: 'License: PolyForm Noncommercial 1.0.0',
+        btn_copy: 'Copy',
+        btn_copied: 'Copied',
+        sec_cap_title: 'Core Architecture & Capabilities',
+        sec_cap_sub: 'Four focused modules engineered for multilingual squad coordination and server awareness.',
+        c1_title: 'Stateless Rust+ Pairing & Tunnel Relay',
+        c1_desc: 'Cloud SSE pairing relay and automatic WebSocket fallback for restricted networks, paired with startup auto-connect, exponential-backoff recovery, and isolated multi-server credential storage.',
+        c2_title: 'Hybrid Bidirectional Neural Translation',
+        c2_desc: 'Automatic Chinese ↔ English language detection preserving map grid coordinates and tactical callouts. Supports local 1.8B Q5_K_M inference (GPU or 0-VRAM CPU mode) with cloud fallback.',
+        c3_title: 'World Event & Vending Telemetry',
+        c3_desc: 'Real-time tracking for Cargo Ship, Patrol Helicopter, Supply Drop, and Locked Crate spawns, watched vending item stock alerts, and squad online/death/AFK status broadcasts.',
+        c4_title: 'Minimal Native Footprint & Security',
+        c4_desc: 'Built with Rust + WebView2 with automatic ZH / EN / RU system language detection, strict loopback CSRF guards, Windows Job Object lifecycle binding, and tray model controls.',
+        sec_step_title: 'Deployment Workflow',
+        sec_step_sub: 'Three steps from setup to live server pairing and offline inference.',
+        s1_title: 'Run the Setup Wizard',
+        s1_desc: 'Install via ScrapBox-Setup-v0.3.0.exe without UAC elevation. User credentials and models remain isolated under %LOCALAPPDATA%\\ScrapBox.',
+        s2_title: 'Pair with Your Server',
+        s2_desc: 'Complete one-time Steam OpenID sign-in, then press ESC → Rust+ → Pair with Server in-game to connect and save the server automatically.',
+        s3_title: 'Enable Hybrid or Offline Model',
+        s3_desc: 'Use hybrid routing immediately, or deploy the optional 1.21 GB offline model with one click and switch freely between GPU and CPU-only execution.',
+        sec_spec_title: 'Technical Specifications',
+        sec_spec_sub: 'Release artifact parameters and runtime environment details.',
+        sp_k1: 'Current Release',
+        sp_k2: 'Platform & UI Languages',
+        sp_v2: 'Windows 10 / 11 (x64) · Auto-synced Simplified Chinese / English / Русский',
+        sp_k3: 'Client Stack',
+        sp_k4: 'Optional Offline Model',
+        sp_v4: 'scrapbox-mt-v3-q5_k_m.gguf (1.8B · 1.21 GB · ~1.6–2.0 GB VRAM on GPU or 0 VRAM on CPU)',
+        sp_k5: 'Security & Compliance',
+        sp_v5: 'Communicates exclusively via official Rust+ WebSocket / FCM protocols; zero game process interaction',
+        sp_k6: 'Source License',
+        sp_v6: 'PolyForm Noncommercial License 1.0.0 (Personal use, audit & contributions permitted; commercial use prohibited)',
+        footer_copy: 'ScrapBox · Source available under PolyForm Noncommercial License 1.0.0 (Noncommercial Use Only)'
+      }
+    };
+
+    let currentLang = 'zh';
+
+    function setLang(lang) {
+      currentLang = lang === 'en' ? 'en' : 'zh';
+      const dict = I18N[currentLang];
+      document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-CN';
+      document.title = dict.doc_title;
+      document.getElementById('btn-zh').classList.toggle('active', currentLang === 'zh');
+      document.getElementById('btn-en').classList.toggle('active', currentLang === 'en');
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (dict[key]) el.textContent = dict[key];
+      });
+      try { localStorage.setItem('scrapbox.site.lang', currentLang); } catch (_) {}
+    }
+
+    function copySha() {
+      const sha = document.getElementById('sha-text').textContent;
+      const btn = document.getElementById('copy-btn');
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(sha).then(() => {
+          btn.textContent = I18N[currentLang].btn_copied;
+          setTimeout(() => { btn.textContent = I18N[currentLang].btn_copy; }, 1600);
+        });
+      }
+    }
+
+    (function initLang() {
+      let saved = '';
+      try { saved = localStorage.getItem('scrapbox.site.lang') || ''; } catch (_) {}
+      if (saved === 'en' || saved === 'zh') {
+        setLang(saved);
+      } else {
+        const nav = (navigator.language || '').toLowerCase();
+        setLang(nav.startsWith('zh') ? 'zh' : 'en');
+      }
+    })();
+  </script>
+</body>
+</html>
