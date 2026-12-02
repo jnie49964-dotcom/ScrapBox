@@ -1,7 +1,6 @@
 <div align="center">
   <img src="public/logo.png" alt="ScrapBox Logo" width="84" height="84" />
   <h1>ScrapBox</h1>
-  <p><strong>面向《Rust》的轻量级桌面战术伴侣与实时多语通信套件</strong></p>
   <p>
     <strong>简体中文</strong> · <a href="README_EN.md">English</a> · <a href="https://jnie49964-dotcom.github.io/ScrapBox/">在线主页 / Official Website</a>
   </p>
