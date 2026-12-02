@@ -1,0 +1,19 @@
+# 将下方内容追加到 /etc/caddy/Caddyfile 并把域名替换为你为 ScrapBox 准备的全新独立域名
+# 生效命令：sudo systemctl reload caddy
+
+api.scrapbox.example.com {
+  @compressible {
+    not path /v1/rustplus/pair/stream /v1/rustplus/ws /v1/assets/*
+  }
+  encode @compressible zstd gzip
+
+  handle /v1/rustplus/pair/stream {
+    reverse_proxy 127.0.0.1:8799 {
+      flush_interval -1
+    }
+  }
+
+  handle {
+    reverse_proxy 127.0.0.1:8799
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "scrapbox-gateway",
+  "version": "0.3.0",
+  "private": true,
+  "description": "ScrapBox stateless privacy gateway for translation, player/server lookup, and asset manifest hosting",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/gateway.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

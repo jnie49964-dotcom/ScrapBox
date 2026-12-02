@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "ScrapBox Rust+ 自动连接",
+  "version": "1.0.0",
+  "description": "自动获取 Rust+ 登录令牌与游戏内配对推送，免手动复制直连 ScrapBox 桌面端",
+  "icons": {
+    "32": "icons/icon-32.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "ScrapBox Rust+ 自动连接",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icons/icon-32.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "permissions": [
+    "gcm",
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://companion-rust.facepunch.com/*",
+    "https://exp.host/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://companion-rust.facepunch.com/*"
+      ],
+      "js": [
+        "rustplus-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://companion-rust.facepunch.com/*"
+      ],
+      "js": [
+        "content-rustplus.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

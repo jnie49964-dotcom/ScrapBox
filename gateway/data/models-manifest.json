@@ -1,0 +1,13 @@
+{
+  "version": "2026-11-26",
+  "models": [
+    {
+      "id": "scrapbox-mt-v3-q5_k_m",
+      "name": "ScrapBox 本地三语包 v3 (Q5_K_M)",
+      "filename": "scrapbox-mt-v3-q5_k_m.gguf",
+      "url": "/v1/assets/scrapbox-mt-v3-q5_k_m.gguf",
+      "bytes": 1298755744,
+      "sha256": "6e117c5b1cae6bdb8752484c94a91e859f27b6cee0eac7f3c55364890f682bbb"
+    }
+  ]
+}

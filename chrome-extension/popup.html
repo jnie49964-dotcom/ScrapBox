@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ScrapBox Rust+ 自动连接</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="icons/icon-32.png" alt="ScrapBox" class="brand-icon" />
+          <div>
+            <div class="brand-name">ScrapBox Rust+</div>
+            <div class="brand-sub">免复制全自动配对</div>
+          </div>
+        </div>
+        <div id="desktopBadge" class="badge is-muted">
+          <span class="dot"></span>
+          <span id="desktopBadgeText">检测桌面端…</span>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- 三步全自动流 -->
+        <section class="card">
+          <div class="step">
+            <div class="step-num" id="step1Dot">1</div>
+            <div class="step-body">
+              <div class="step-head">
+                <span class="step-title">Steam 官方登录授权</span>
+                <span id="authState" class="tag is-muted">未登录</span>
+              </div>
+              <p id="authDetail" class="step-desc">登录后自动读取 SteamID 与 AuthToken，无需任何复制。</p>
+              <div class="step-actions">
+                <button id="loginBtn" type="button" class="btn btn-primary">打开官方登录（自动获取）</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-line"></div>
+
+          <div class="step">
+            <div class="step-num" id="step2Dot">2</div>
+            <div class="step-body">
+              <div class="step-head">
+                <span class="step-title">游戏内配对推送监听</span>
+                <span id="pushState" class="tag is-muted">未开启</span>
+              </div>
+              <p id="pushDetail" class="step-desc">自动注册 Chrome 推送通道。在游戏内按 ESC → Rust+ → 配对服务器即可捕获。</p>
+              <div class="step-actions" id="pushActions" style="display: none">
+                <button id="retryPushBtn" type="button" class="btn btn-ghost">重试注册推送</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-line"></div>
+
+          <div class="step">
+            <div class="step-num" id="step3Dot">3</div>
+            <div class="step-body">
+              <div class="step-head">
+                <span class="step-title">ScrapBox.exe 自动直连</span>
+                <span id="syncState" class="tag is-muted">等待配对</span>
+              </div>
+              <p id="syncDetail" class="step-desc">捕获服务器配对请求后自动写入保险库并连接。</p>
+              <div class="step-actions">
+                <button id="syncNowBtn" type="button" class="btn btn-ghost" disabled>立即同步并连接</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 最近捕获服务器 -->
+        <section class="card">
+          <div class="section-head">
+            <span>最近自动捕获的服务器</span>
+            <button id="refreshBtn" type="button" class="link-btn">刷新状态</button>
+          </div>
+          <div id="historyList" class="history-list">
+            <div class="empty-tip">暂无服务器配对记录，完成第 1 步后回游戏点「配对」即可自动出现。</div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="foot">
+        <span id="footHint" class="foot-hint">全过程仅在本地与官方间通信</span>
+        <button id="clearBtn" type="button" class="link-btn danger">重置凭证</button>
+      </footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

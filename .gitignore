@@ -1,0 +1,23 @@
+# 依赖与构建产物
+node_modules/
+dist/
+release/
+desktop/target/
+*.exe
+!chrome-extension/icons/*.png
+
+# 本地环境与隐私配置（严禁提交）
+.env
+.env.*
+!.env.example
+gateway/.env
+gateway/data/tokens.json
+gateway/assets/
+
+# 内部交接文档与临时日志
+HANDOFF.md
+UI_HANDOFF.md
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

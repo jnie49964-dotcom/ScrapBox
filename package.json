@@ -1,0 +1,27 @@
+{
+  "name": "scrapbox-ui",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1425",
+    "build": "vite build",
+    "build:exe": "node scripts/build-exe.mjs",
+    "build:installer": "node scripts/build-installer.mjs",
+    "check": "tsc --noEmit",
+    "deploy-model": "node scripts/deploy-model.mjs",
+    "test:engine": "node --test scripts/local-engine.test.mjs",
+    "test:rustplus": "node --test scripts/rustplus/client.test.mjs",
+    "test:ext": "node --test scripts/chrome-extension.test.mjs"
+  },
+  "dependencies": {
+    "preact": "^10.25.4",
+    "protobufjs": "^8.8.1",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
