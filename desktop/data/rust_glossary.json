@@ -1,0 +1,4073 @@
+{
+  "terms": [
+    {
+      "id": "workbench_t3",
+      "zh": "三级台",
+      "en": "T3",
+      "ru": "третий верстак",
+      "zh_aliases": [
+        "三级工作台",
+        "三级台",
+        "3级台",
+        "3台",
+        "T3工作台",
+        "T3"
+      ],
+      "en_aliases": [
+        "tier 3 workbench",
+        "tier 3",
+        "t3 workbench",
+        "t3"
+      ],
+      "ru_aliases": [
+        "т3",
+        "3 верстак",
+        "верстак 3",
+        "верстак 3 уровня"
+      ]
+    },
+    {
+      "id": "workbench_t2",
+      "zh": "二级台",
+      "en": "T2",
+      "ru": "второй верстак",
+      "zh_aliases": [
+        "二级工作台",
+        "二级台",
+        "2级台",
+        "2台",
+        "T2工作台",
+        "T2"
+      ],
+      "en_aliases": [
+        "tier 2 workbench",
+        "tier 2",
+        "t2 workbench",
+        "t2"
+      ],
+      "ru_aliases": [
+        "т2",
+        "2 верстак",
+        "верстак 2",
+        "верстак 2 уровня"
+      ]
+    },
+    {
+      "id": "workbench_t1",
+      "zh": "一级台",
+      "en": "T1",
+      "ru": "первый верстак",
+      "zh_aliases": [
+        "一级工作台",
+        "一级台",
+        "1级台",
+        "1台",
+        "T1工作台",
+        "T1"
+      ],
+      "en_aliases": [
+        "tier 1 workbench",
+        "tier 1",
+        "t1 workbench",
+        "t1"
+      ],
+      "ru_aliases": [
+        "т1",
+        "1 верстак",
+        "верстак 1",
+        "верстак 1 уровня"
+      ]
+    },
+    {
+      "id": "farm_base",
+      "zh": "种植房",
+      "en": "farm base",
+      "ru": "ферма",
+      "zh_aliases": [
+        "种植房",
+        "种田房",
+        "种植基地",
+        "种田基地",
+        "农场家",
+        "农田基地"
+      ],
+      "en_aliases": [
+        "berry farm base",
+        "farm base",
+        "farmbase",
+        "berry farm"
+      ],
+      "ru_aliases": [
+        "ягодная ферма",
+        "фарм-база",
+        "теплица",
+        "фермерка"
+      ]
+    },
+    {
+      "id": "industrial_pipe",
+      "zh": "工业管道",
+      "en": "industrial pipes",
+      "ru": "промышленные трубы",
+      "zh_aliases": [
+        "工业管道",
+        "自动化管道"
+      ],
+      "en_aliases": [
+        "industrial pipes",
+        "industrial pipe",
+        "indus pipe"
+      ],
+      "ru_aliases": [
+        "трубы",
+        "пром трубы",
+        "промтрубы",
+        "индустриальные трубы"
+      ]
+    },
+    {
+      "id": "god_clone",
+      "zh": "满基因克隆",
+      "en": "god clone",
+      "ru": "год клон",
+      "zh_aliases": [
+        "满基因克隆",
+        "极品克隆",
+        "神级克隆",
+        "完美克隆"
+      ],
+      "en_aliases": [
+        "god clones",
+        "god clone"
+      ],
+      "ru_aliases": [
+        "топ клон",
+        "идеальный клон",
+        "год-клон",
+        "клоны с топ генами"
+      ]
+    },
+    {
+      "id": "wood_tea",
+      "zh": "木茶",
+      "en": "wood tea",
+      "ru": "чай на дерево",
+      "zh_aliases": [
+        "木茶",
+        "伐木茶",
+        "纯木茶"
+      ],
+      "en_aliases": [
+        "pure wood tea",
+        "wood tea"
+      ],
+      "ru_aliases": [
+        "чистый чай на дерево",
+        "деревянный чай",
+        "чай на лес",
+        "чай дерево"
+      ]
+    },
+    {
+      "id": "ore_tea",
+      "zh": "矿茶",
+      "en": "ore tea",
+      "ru": "чай на руду",
+      "zh_aliases": [
+        "矿茶",
+        "采矿茶",
+        "纯矿茶"
+      ],
+      "en_aliases": [
+        "pure ore tea",
+        "ore tea",
+        "mining tea"
+      ],
+      "ru_aliases": [
+        "чистый чай на руду",
+        "рудный чай",
+        "чай на фарм",
+        "чай руда"
+      ]
+    },
+    {
+      "id": "seawall",
+      "zh": "海墙",
+      "en": "seawall",
+      "ru": "морская стена",
+      "zh_aliases": [
+        "海墙",
+        "海堤",
+        "海上围墙"
+      ],
+      "en_aliases": [
+        "sea wall",
+        "seawall",
+        "seawal"
+      ],
+      "ru_aliases": [
+        "стена в воде",
+        "водный забор",
+        "забор в воде",
+        "сивол"
+      ]
+    },
+    {
+      "id": "clan_table",
+      "zh": "战队桌",
+      "en": "clan table",
+      "ru": "клановый стол",
+      "zh_aliases": [
+        "战队桌"
+      ],
+      "en_aliases": [
+        "clan table"
+      ],
+      "ru_aliases": [
+        "стол клана",
+        "клан стол",
+        "клан-стол"
+      ]
+    },
+    {
+      "id": "god_rock",
+      "zh": "神岩",
+      "en": "god rock",
+      "ru": "год рок",
+      "zh_aliases": [
+        "神岩"
+      ],
+      "en_aliases": [
+        "god rock"
+      ],
+      "ru_aliases": [
+        "годрок",
+        "имба скала",
+        "божественная скала",
+        "топ скала"
+      ]
+    },
+    {
+      "id": "radtown",
+      "zh": "辐射镇",
+      "en": "Radtown",
+      "ru": "радтаун",
+      "zh_aliases": [
+        "辐射镇"
+      ],
+      "en_aliases": [
+        "radtown",
+        "rad town"
+      ],
+      "ru_aliases": [
+        "рад таун",
+        "рад-таун",
+        "радка",
+        "радиационный город"
+      ]
+    },
+    {
+      "id": "large_oil",
+      "zh": "大油",
+      "en": "Large Oil Rig",
+      "ru": "большая нефтянка",
+      "zh_aliases": [
+        "大油",
+        "大石油",
+        "大型石油钻井",
+        "大石油平台",
+        "大型石油平台",
+        "大油井"
+      ],
+      "en_aliases": [
+        "large oil rig",
+        "large oil",
+        "large rig",
+        "big oil rig",
+        "big oil"
+      ],
+      "ru_aliases": [
+        "биг ойл",
+        "большой ойл",
+        "большая нефтевышка",
+        "биг ойла",
+        "большая нефтянка",
+        "большой нефтянке",
+        "большую нефтянку"
+      ]
+    },
+    {
+      "id": "small_oil",
+      "zh": "小油",
+      "en": "Small Oil Rig",
+      "ru": "малая нефтянка",
+      "zh_aliases": [
+        "小油",
+        "小石油",
+        "小型石油钻井",
+        "小石油平台",
+        "小油井"
+      ],
+      "en_aliases": [
+        "small oil rig",
+        "small oil",
+        "small rig",
+        "oil rig",
+        "smo"
+      ],
+      "ru_aliases": [
+        "смол ойл",
+        "маленькая нефтянка",
+        "малый ойл",
+        "малая нефтевышка",
+        "малая нефтянка",
+        "малую нефтянку"
+      ]
+    },
+    {
+      "id": "excavator",
+      "zh": "巨挖",
+      "en": "Giant Excavator",
+      "ru": "экскаватор",
+      "zh_aliases": [
+        "巨挖",
+        "巨型挖掘机",
+        "大挖掘机",
+        "挖掘机",
+        "巨蛙"
+      ],
+      "en_aliases": [
+        "giant excavator",
+        "excavator",
+        "excav"
+      ],
+      "ru_aliases": [
+        "гигантский экскаватор",
+        "экскав",
+        "большой экскаватор",
+        "карьер"
+      ]
+    },
+    {
+      "id": "launch",
+      "zh": "发射场",
+      "en": "Launch Site",
+      "ru": "космодром",
+      "zh_aliases": [
+        "发射场",
+        "火箭发射场",
+        "发射台"
+      ],
+      "en_aliases": [
+        "launch site",
+        "launch"
+      ],
+      "ru_aliases": [
+        "космо",
+        "ракета",
+        "лаунч",
+        "лаунч сайт"
+      ]
+    },
+    {
+      "id": "airfield",
+      "zh": "机场",
+      "en": "Airfield",
+      "ru": "аэродром",
+      "zh_aliases": [
+        "机场",
+        "飞机场"
+      ],
+      "en_aliases": [
+        "airfield"
+      ],
+      "ru_aliases": [
+        "аэро",
+        "аэропорт",
+        "эирфилд",
+        "аирфилд"
+      ]
+    },
+    {
+      "id": "mil_tunnels",
+      "zh": "军事隧道",
+      "en": "Military Tunnels",
+      "ru": "военка",
+      "zh_aliases": [
+        "军事隧道",
+        "军隧",
+        "军事地道"
+      ],
+      "en_aliases": [
+        "military tunnels",
+        "military tunnel",
+        "mil tunnels",
+        "mil tunnel",
+        "mil tuns",
+        "miltunes",
+        "miltuns"
+      ],
+      "ru_aliases": [
+        "военные туннели",
+        "туннели",
+        "мил туннели",
+        "милка"
+      ]
+    },
+    {
+      "id": "power_plant",
+      "zh": "电厂",
+      "en": "Power Plant",
+      "ru": "электростанция",
+      "zh_aliases": [
+        "电厂",
+        "发电厂",
+        "核电站"
+      ],
+      "en_aliases": [
+        "power plant",
+        "powerplant"
+      ],
+      "ru_aliases": [
+        "электро",
+        "аэс",
+        "павер плант",
+        "станция"
+      ]
+    },
+    {
+      "id": "water_treatment",
+      "zh": "水厂",
+      "en": "Water Treatment Plant",
+      "ru": "очистные",
+      "zh_aliases": [
+        "水厂",
+        "污水厂",
+        "水处理厂"
+      ],
+      "en_aliases": [
+        "water treatment plant",
+        "water treatment",
+        "water plant"
+      ],
+      "ru_aliases": [
+        "водоочистка",
+        "водоочистная станция",
+        "водоканал",
+        "вотер"
+      ]
+    },
+    {
+      "id": "train_yard",
+      "zh": "火车站",
+      "en": "Train Yard",
+      "ru": "депо",
+      "zh_aliases": [
+        "火车站",
+        "火车场",
+        "列车场"
+      ],
+      "en_aliases": [
+        "train yard",
+        "trainyard"
+      ],
+      "ru_aliases": [
+        "ж/д депо",
+        "железнодорожное депо",
+        "трейн ярд",
+        "жд"
+      ]
+    },
+    {
+      "id": "dome",
+      "zh": "大铁球",
+      "en": "Dome",
+      "ru": "сфера",
+      "zh_aliases": [
+        "大铁球",
+        "圆顶",
+        "球顶",
+        "大球",
+        "铁球",
+        "球体"
+      ],
+      "en_aliases": [
+        "dome"
+      ],
+      "ru_aliases": [
+        "шар",
+        "купол",
+        "дом"
+      ]
+    },
+    {
+      "id": "outpost",
+      "zh": "前哨站",
+      "en": "Outpost",
+      "ru": "мирный",
+      "zh_aliases": [
+        "前哨站",
+        "前哨",
+        "安全区"
+      ],
+      "en_aliases": [
+        "outpost"
+      ],
+      "ru_aliases": [
+        "мирка",
+        "город учёных",
+        "аутпост",
+        "город"
+      ]
+    },
+    {
+      "id": "bandit",
+      "zh": "强盗营地",
+      "en": "Bandit Camp",
+      "ru": "бандитка",
+      "zh_aliases": [
+        "强盗营地",
+        "土匪营地",
+        "匪营"
+      ],
+      "en_aliases": [
+        "bandit camp",
+        "bandit town",
+        "bandit"
+      ],
+      "ru_aliases": [
+        "лагерь бандитов",
+        "бандитский лагерь",
+        "бандит камп",
+        "бандосы"
+      ]
+    },
+    {
+      "id": "harbor",
+      "zh": "港口",
+      "en": "Harbor",
+      "ru": "порт",
+      "zh_aliases": [
+        "港口",
+        "码头"
+      ],
+      "en_aliases": [
+        "harbor",
+        "harbour"
+      ],
+      "ru_aliases": [
+        "харбор",
+        "малый порт",
+        "большой порт",
+        "порты"
+      ]
+    },
+    {
+      "id": "satellite",
+      "zh": "卫星站",
+      "en": "Satellite Dish",
+      "ru": "тарелки",
+      "zh_aliases": [
+        "卫星站",
+        "卫星天线",
+        "卫星"
+      ],
+      "en_aliases": [
+        "satellite dish",
+        "satellite",
+        "sat dish"
+      ],
+      "ru_aliases": [
+        "спутниковые тарелки",
+        "спутник",
+        "спутники",
+        "антенны"
+      ]
+    },
+    {
+      "id": "sewer",
+      "zh": "下水道",
+      "en": "Sewer Branch",
+      "ru": "канализация",
+      "zh_aliases": [
+        "下水道"
+      ],
+      "en_aliases": [
+        "sewer branch",
+        "sewer"
+      ],
+      "ru_aliases": [
+        "каналка",
+        "канализа",
+        "север бранч"
+      ]
+    },
+    {
+      "id": "lighthouse",
+      "zh": "灯塔",
+      "en": "Lighthouse",
+      "ru": "маяк",
+      "zh_aliases": [
+        "灯塔"
+      ],
+      "en_aliases": [
+        "lighthouse"
+      ],
+      "ru_aliases": [
+        "маячок",
+        "лайтхаус"
+      ]
+    },
+    {
+      "id": "ferry",
+      "zh": "轮渡码头",
+      "en": "Ferry Terminal",
+      "ru": "паром",
+      "zh_aliases": [
+        "轮渡码头",
+        "渡轮站"
+      ],
+      "en_aliases": [
+        "ferry terminal"
+      ],
+      "ru_aliases": [
+        "паромный терминал",
+        "паромка",
+        "терминал",
+        "ферри"
+      ]
+    },
+    {
+      "id": "arctic",
+      "zh": "极地",
+      "en": "Arctic Research Base",
+      "ru": "арктика",
+      "zh_aliases": [
+        "极地",
+        "极地科研中心",
+        "北极基地",
+        "雪地基地",
+        "北极"
+      ],
+      "en_aliases": [
+        "arctic research base",
+        "arctic base",
+        "arctic"
+      ],
+      "ru_aliases": [
+        "арктическая база",
+        "арктик",
+        "зимняя база",
+        "арктик база"
+      ]
+    },
+    {
+      "id": "silo",
+      "zh": "导弹发射井",
+      "en": "Missile Silo",
+      "ru": "ракетная шахта",
+      "zh_aliases": [
+        "导弹发射井",
+        "导弹井"
+      ],
+      "en_aliases": [
+        "missile silo",
+        "silo"
+      ],
+      "ru_aliases": [
+        "шахта",
+        "ракетка",
+        "силос",
+        "сайло"
+      ]
+    },
+    {
+      "id": "uw_lab",
+      "zh": "水下实验室",
+      "en": "Underwater Lab",
+      "ru": "подводная лаба",
+      "zh_aliases": [
+        "水下实验室",
+        "海底实验室"
+      ],
+      "en_aliases": [
+        "underwater lab",
+        "uw lab"
+      ],
+      "ru_aliases": [
+        "подводная лаборатория",
+        "подводка",
+        "лаба",
+        "лаборатория"
+      ]
+    },
+    {
+      "id": "fishing",
+      "zh": "渔村",
+      "en": "Fishing Village",
+      "ru": "рыбачка",
+      "zh_aliases": [
+        "渔村"
+      ],
+      "en_aliases": [
+        "fishing village"
+      ],
+      "ru_aliases": [
+        "рыбацкая деревня",
+        "деревня рыбаков",
+        "рыбацкая",
+        "фишинг"
+      ]
+    },
+    {
+      "id": "monument",
+      "zh": "遗迹",
+      "en": "monument",
+      "ru": "рт",
+      "zh_aliases": [
+        "遗迹",
+        "大地标"
+      ],
+      "en_aliases": [
+        "monument",
+        "monu"
+      ],
+      "ru_aliases": [
+        "ртшка",
+        "монумент",
+        "радтаун",
+        "локация"
+      ]
+    },
+    {
+      "id": "recycler",
+      "zh": "回收机",
+      "en": "recycler",
+      "ru": "переработчик",
+      "zh_aliases": [
+        "回收机",
+        "回收器"
+      ],
+      "en_aliases": [
+        "recycler"
+      ],
+      "ru_aliases": [
+        "перераб",
+        "переработка",
+        "ресайклер"
+      ]
+    },
+    {
+      "id": "puzzle",
+      "zh": "卡房",
+      "en": "keycard room",
+      "ru": "комната с картой",
+      "zh_aliases": [
+        "卡房",
+        "刷卡房",
+        "密室"
+      ],
+      "en_aliases": [
+        "keycard room",
+        "card room",
+        "puzzle room",
+        "puzzle"
+      ],
+      "ru_aliases": [
+        "головоломка",
+        "дверь с карточкой",
+        "пазл",
+        "комната по карте"
+      ]
+    },
+    {
+      "id": "loot_room",
+      "zh": "物资间",
+      "en": "loot room",
+      "ru": "лутовая",
+      "zh_aliases": [
+        "物资间",
+        "物资房",
+        "仓库"
+      ],
+      "en_aliases": [
+        "loot room",
+        "main loot"
+      ],
+      "ru_aliases": [
+        "лут рум",
+        "комната с лутом",
+        "мейн лут",
+        "склад"
+      ]
+    },
+    {
+      "id": "base",
+      "zh": "家",
+      "en": "base",
+      "ru": "база",
+      "zh_aliases": [
+        "基地",
+        "我们家",
+        "自家"
+      ],
+      "en_aliases": [
+        "base",
+        "our base",
+        "home base"
+      ],
+      "ru_aliases": [
+        "дом",
+        "хата",
+        "наша база",
+        "мейн"
+      ]
+    },
+    {
+      "id": "cargo",
+      "zh": "货船",
+      "en": "Cargo Ship",
+      "ru": "карго",
+      "zh_aliases": [
+        "货船",
+        "货轮",
+        "大货船"
+      ],
+      "en_aliases": [
+        "cargo ship",
+        "cargo"
+      ],
+      "ru_aliases": [
+        "корабль",
+        "грузовой корабль",
+        "карго шип"
+      ]
+    },
+    {
+      "id": "patrol_heli",
+      "zh": "武直",
+      "en": "Patrol Helicopter",
+      "ru": "верт",
+      "zh_aliases": [
+        "武直",
+        "武装直升机",
+        "巡逻直升机",
+        "直升机",
+        "武装直升飞机",
+        "武装飞机"
+      ],
+      "en_aliases": [
+        "patrol helicopter",
+        "patrol heli",
+        "attack helicopter",
+        "attack heli",
+        "helicopter",
+        "heli",
+        "helo",
+        "attasck",
+        "atack",
+        "attacks"
+      ],
+      "ru_aliases": [
+        "вертолёт",
+        "вертушка",
+        "патрульный вертолёт",
+        "хели"
+      ]
+    },
+    {
+      "id": "ch47",
+      "zh": "支努干",
+      "en": "Chinook",
+      "ru": "чинук",
+      "zh_aliases": [
+        "支努干",
+        "双螺旋",
+        "CH47"
+      ],
+      "en_aliases": [
+        "chinook",
+        "ch47",
+        "ch-47"
+      ],
+      "ru_aliases": [
+        "ч47",
+        "сн47",
+        "транспортный вертолёт",
+        "транспортник"
+      ]
+    },
+    {
+      "id": "bradley",
+      "zh": "坦克",
+      "en": "Bradley",
+      "ru": "брэдли",
+      "zh_aliases": [
+        "坦克",
+        "布拉德利",
+        "装甲车"
+      ],
+      "en_aliases": [
+        "bradley",
+        "brad",
+        "apc",
+        "tank"
+      ],
+      "ru_aliases": [
+        "танк",
+        "бредли",
+        "бтр",
+        "бмп"
+      ]
+    },
+    {
+      "id": "scientists",
+      "zh": "科学家",
+      "en": "scientists",
+      "ru": "учёные",
+      "zh_aliases": [
+        "科学家",
+        "大兵",
+        "NPC"
+      ],
+      "en_aliases": [
+        "scientists",
+        "scientist",
+        "scis",
+        "npc"
+      ],
+      "ru_aliases": [
+        "боты",
+        "нпс",
+        "нпц",
+        "учёный"
+      ]
+    },
+    {
+      "id": "enemies",
+      "zh": "敌人",
+      "en": "enemies",
+      "ru": "враги",
+      "zh_aliases": [
+        "敌人",
+        "对面",
+        "敌方"
+      ],
+      "en_aliases": [
+        "enemies",
+        "enemy",
+        "hostiles",
+        "hostile"
+      ],
+      "ru_aliases": [
+        "челы",
+        "типы",
+        "противники",
+        "враг"
+      ]
+    },
+    {
+      "id": "roamers",
+      "zh": "游荡队",
+      "en": "roamers",
+      "ru": "роумеры",
+      "zh_aliases": [
+        "游荡队",
+        "巡逻队"
+      ],
+      "en_aliases": [
+        "roamers",
+        "roaming group",
+        "roam group"
+      ],
+      "ru_aliases": [
+        "роум пачка",
+        "роум",
+        "бегающая пачка",
+        "пачка"
+      ]
+    },
+    {
+      "id": "zerg",
+      "zh": "大团",
+      "en": "zerg",
+      "ru": "зерг",
+      "zh_aliases": [
+        "大团",
+        "僵尸团",
+        "大队伍"
+      ],
+      "en_aliases": [
+        "zerg"
+      ],
+      "ru_aliases": [
+        "зерги",
+        "зергачи",
+        "клан",
+        "толпа"
+      ]
+    },
+    {
+      "id": "roof_camper",
+      "zh": "屋顶蹲点的",
+      "en": "roof camper",
+      "ru": "руфкемпер",
+      "zh_aliases": [
+        "屋顶蹲",
+        "楼顶蹲"
+      ],
+      "en_aliases": [
+        "roof camper",
+        "roof camping"
+      ],
+      "ru_aliases": [
+        "крышник",
+        "руф кемпер",
+        "кемпер на крыше",
+        "крышесид"
+      ]
+    },
+    {
+      "id": "door_camper",
+      "zh": "门口蹲的",
+      "en": "door camper",
+      "ru": "доркемпер",
+      "zh_aliases": [
+        "门口蹲",
+        "蹲门"
+      ],
+      "en_aliases": [
+        "door camper",
+        "door camping"
+      ],
+      "ru_aliases": [
+        "подпирала",
+        "дверник",
+        "дор кемпер",
+        "кемпер под дверью"
+      ]
+    },
+    {
+      "id": "airdrop",
+      "zh": "空投",
+      "en": "airdrop",
+      "ru": "аирдроп",
+      "zh_aliases": [
+        "空投"
+      ],
+      "en_aliases": [
+        "airdrop",
+        "air drop",
+        "supply drop"
+      ],
+      "ru_aliases": [
+        "дроп",
+        "аир",
+        "эйрдроп",
+        "груз"
+      ]
+    },
+    {
+      "id": "locked_crate",
+      "zh": "锁箱",
+      "en": "locked crate",
+      "ru": "крейт",
+      "zh_aliases": [
+        "锁箱",
+        "上锁箱",
+        "黑客箱"
+      ],
+      "en_aliases": [
+        "locked crate",
+        "hackable crate"
+      ],
+      "ru_aliases": [
+        "закрытый ящик",
+        "взламываемый ящик",
+        "ящик с таймером",
+        "чиночный ящик"
+      ]
+    },
+    {
+      "id": "full_kit",
+      "zh": "满套",
+      "en": "full kit",
+      "ru": "фулл гир",
+      "zh_aliases": [
+        "满套",
+        "满装",
+        "全套",
+        "全副武装"
+      ],
+      "en_aliases": [
+        "full kit",
+        "fully kitted",
+        "kitted"
+      ],
+      "ru_aliases": [
+        "фулка",
+        "фулл сет",
+        "фулл кит",
+        "фуловый"
+      ]
+    },
+    {
+      "id": "naked",
+      "zh": "裸男",
+      "en": "naked",
+      "ru": "голый",
+      "zh_aliases": [
+        "裸男",
+        "裸体",
+        "裸奔",
+        "裸的"
+      ],
+      "en_aliases": [
+        "naked",
+        "nakey"
+      ],
+      "ru_aliases": [
+        "кепка",
+        "голыш",
+        "бомж",
+        "голенький"
+      ]
+    },
+    {
+      "id": "metal_kit",
+      "zh": "金属甲",
+      "en": "metal kit",
+      "ru": "мвк сет",
+      "zh_aliases": [
+        "金属甲",
+        "铁甲",
+        "重甲"
+      ],
+      "en_aliases": [
+        "metal kit",
+        "metal armor",
+        "metal armour"
+      ],
+      "ru_aliases": [
+        "фулл мвк",
+        "мвк броня",
+        "металл сет",
+        "железный сет"
+      ]
+    },
+    {
+      "id": "roadsign",
+      "zh": "路牌甲",
+      "en": "roadsign kit",
+      "ru": "дорожка",
+      "zh_aliases": [
+        "路牌甲",
+        "路牌"
+      ],
+      "en_aliases": [
+        "roadsign kit",
+        "roadsign",
+        "road sign"
+      ],
+      "ru_aliases": [
+        "дорожный сет",
+        "дорожная броня",
+        "роадсайн",
+        "сет из дорожных знаков"
+      ]
+    },
+    {
+      "id": "flank",
+      "zh": "绕后",
+      "en": "flank them",
+      "ru": "обойди",
+      "zh_aliases": [
+        "绕后",
+        "包抄",
+        "绕过去"
+      ],
+      "en_aliases": [
+        "flank them",
+        "flank",
+        "flanking"
+      ],
+      "ru_aliases": [
+        "флангуй",
+        "обход",
+        "заходи в спину",
+        "с фланга"
+      ]
+    },
+    {
+      "id": "push",
+      "zh": "压上",
+      "en": "push",
+      "ru": "пушим",
+      "zh_aliases": [
+        "压上",
+        "推上去",
+        "冲上去",
+        "压过去"
+      ],
+      "en_aliases": [
+        "push them",
+        "push up",
+        "push"
+      ],
+      "ru_aliases": [
+        "пуш",
+        "пушь",
+        "давим",
+        "залетаем"
+      ]
+    },
+    {
+      "id": "hold",
+      "zh": "守住",
+      "en": "hold position",
+      "ru": "держим",
+      "zh_aliases": [
+        "守住",
+        "顶住",
+        "别动"
+      ],
+      "en_aliases": [
+        "hold position",
+        "hold here",
+        "hold"
+      ],
+      "ru_aliases": [
+        "холд",
+        "холдим",
+        "держи позицию",
+        "держи"
+      ]
+    },
+    {
+      "id": "fall_back",
+      "zh": "撤退",
+      "en": "fall back",
+      "ru": "отходим",
+      "zh_aliases": [
+        "撤退",
+        "快撤",
+        "后撤"
+      ],
+      "en_aliases": [
+        "fall back",
+        "retreat",
+        "pull back"
+      ],
+      "ru_aliases": [
+        "назад",
+        "откат",
+        "бэк",
+        "отступаем"
+      ]
+    },
+    {
+      "id": "down",
+      "zh": "我倒了",
+      "en": "I'm down",
+      "ru": "я упал",
+      "zh_aliases": [
+        "我倒了",
+        "倒地了",
+        "我被打倒了"
+      ],
+      "en_aliases": [
+        "i'm down",
+        "im down",
+        "i am down",
+        "i got downed",
+        "downed",
+        "knocked"
+      ],
+      "ru_aliases": [
+        "меня нокнули",
+        "я в ноке",
+        "я лежу",
+        "нокнули"
+      ]
+    },
+    {
+      "id": "revive",
+      "zh": "拉我",
+      "en": "revive me",
+      "ru": "подними",
+      "zh_aliases": [
+        "来拉我",
+        "快拉我",
+        "拉我一下",
+        "拉我",
+        "扶我",
+        "救我起来"
+      ],
+      "en_aliases": [
+        "revive me",
+        "rev me",
+        "pick me up",
+        "res me",
+        "help me up"
+      ],
+      "ru_aliases": [
+        "подними меня",
+        "ресни",
+        "ресай",
+        "подыми"
+      ]
+    },
+    {
+      "id": "revive_other",
+      "zh": "拉他",
+      "en": "revive them",
+      "ru": "подними его",
+      "zh_aliases": [
+        "拉人",
+        "拉他",
+        "扶他"
+      ],
+      "en_aliases": [
+        "revive him",
+        "revive them",
+        "revive her",
+        "pick him up"
+      ],
+      "ru_aliases": [
+        "подними",
+        "ресни его",
+        "ресни",
+        "поднять",
+        "реснуть"
+      ]
+    },
+    {
+      "id": "loot_body",
+      "zh": "捡尸",
+      "en": "loot the body",
+      "ru": "лутай труп",
+      "zh_aliases": [
+        "捡尸",
+        "摸尸",
+        "舔包",
+        "搜尸"
+      ],
+      "en_aliases": [
+        "loot body",
+        "loot bodies",
+        "loot corpse"
+      ],
+      "ru_aliases": [
+        "залутай",
+        "лутай",
+        "облутай",
+        "залутай труп",
+        "лутать труп"
+      ]
+    },
+    {
+      "id": "heal",
+      "zh": "打针回血",
+      "en": "heal up",
+      "ru": "хилься",
+      "zh_aliases": [
+        "打针回血",
+        "打针",
+        "回血"
+      ],
+      "en_aliases": [
+        "heal up",
+        "heal"
+      ],
+      "ru_aliases": [
+        "отхилься",
+        "похилься",
+        "уколись",
+        "подхилься",
+        "захилься"
+      ]
+    },
+    {
+      "id": "online_raid",
+      "zh": "线上炸家",
+      "en": "online raid",
+      "ru": "онлайн рейд",
+      "zh_aliases": [
+        "线上炸家",
+        "在线炸家",
+        "线上抄家",
+        "在线抄家"
+      ],
+      "en_aliases": [
+        "online raid",
+        "online raiding",
+        "onlined"
+      ],
+      "ru_aliases": [
+        "онлайн-рейд",
+        "онлайн",
+        "рейд в онлайн",
+        "зарейдить в онлайн"
+      ]
+    },
+    {
+      "id": "offline_raid",
+      "zh": "线下炸家",
+      "en": "offline raid",
+      "ru": "оффлайн рейд",
+      "zh_aliases": [
+        "线下炸家",
+        "离线炸家",
+        "线下抄家",
+        "偷家"
+      ],
+      "en_aliases": [
+        "offline raid",
+        "offline raiding",
+        "offlined"
+      ],
+      "ru_aliases": [
+        "офлайн рейд",
+        "оффлайн-рейд",
+        "оффлайн",
+        "в оффлайне",
+        "рейд в оффлайн"
+      ]
+    },
+    {
+      "id": "counter_raid",
+      "zh": "反炸",
+      "en": "counter raid",
+      "ru": "контррейд",
+      "zh_aliases": [
+        "反炸",
+        "反抄家",
+        "反抄",
+        "反打"
+      ],
+      "en_aliases": [
+        "counter raid",
+        "counter-raid",
+        "counter"
+      ],
+      "ru_aliases": [
+        "контр-рейд",
+        "контр рейд",
+        "контрить",
+        "контра",
+        "законтрить"
+      ]
+    },
+    {
+      "id": "raid",
+      "zh": "抄家",
+      "en": "raid",
+      "ru": "рейд",
+      "zh_aliases": [
+        "抄家",
+        "炸家",
+        "突袭"
+      ],
+      "en_aliases": [
+        "raid",
+        "raiding",
+        "raided"
+      ],
+      "ru_aliases": [
+        "рейдить",
+        "зарейдить",
+        "бахать",
+        "сносить"
+      ]
+    },
+    {
+      "id": "being_raided",
+      "zh": "被抄家了",
+      "en": "we're getting raided",
+      "ru": "нас рейдят",
+      "zh_aliases": [
+        "家被抄了",
+        "被抄家了",
+        "被抄了",
+        "被炸了",
+        "被偷家了"
+      ],
+      "en_aliases": [
+        "we're getting raided",
+        "we are getting raided",
+        "we are being raided",
+        "getting raided",
+        "being raided",
+        "we got raided"
+      ],
+      "ru_aliases": [
+        "рейдят",
+        "нас бахают",
+        "хату рейдят",
+        "дом рейдят",
+        "нас сносят"
+      ]
+    },
+    {
+      "id": "go_defend",
+      "zh": "回家守家",
+      "en": "go back and defend the base",
+      "ru": "домой дефать",
+      "zh_aliases": [
+        "回家守家",
+        "回去守家",
+        "回家守",
+        "回去守",
+        "回防"
+      ],
+      "en_aliases": [
+        "go back and defend",
+        "go defend base"
+      ],
+      "ru_aliases": [
+        "на базу дефать",
+        "возвращайся дефать",
+        "бегом дефать",
+        "иди дефай"
+      ]
+    },
+    {
+      "id": "defend",
+      "zh": "守家",
+      "en": "defend the base",
+      "ru": "дефать базу",
+      "zh_aliases": [
+        "守家",
+        "守基地",
+        "守住家",
+        "防守"
+      ],
+      "en_aliases": [
+        "defend base",
+        "defend our base",
+        "def base",
+        "defend"
+      ],
+      "ru_aliases": [
+        "дефать хату",
+        "дефай базу",
+        "дефай",
+        "отдефать",
+        "деф"
+      ]
+    },
+    {
+      "id": "seal",
+      "zh": "封门",
+      "en": "seal the doors",
+      "ru": "застраивай",
+      "zh_aliases": [
+        "封门",
+        "补门"
+      ],
+      "en_aliases": [
+        "seal doors",
+        "seal door",
+        "seal it",
+        "seal"
+      ],
+      "ru_aliases": [
+        "застрой",
+        "застроить",
+        "закрой двери",
+        "запечатай",
+        "ставь дверь"
+      ]
+    },
+    {
+      "id": "rocket",
+      "zh": "火箭",
+      "en": "rocket",
+      "ru": "ракета",
+      "zh_aliases": [
+        "火箭弹",
+        "火箭",
+        "火箭筒",
+        "RPG"
+      ],
+      "en_aliases": [
+        "rocket launcher",
+        "rocket",
+        "rox",
+        "rockets"
+      ],
+      "ru_aliases": [
+        "ракеты",
+        "обычная ракета",
+        "рпг",
+        "ракетница"
+      ]
+    },
+    {
+      "id": "hv_rocket",
+      "zh": "高速火箭",
+      "en": "HV rocket",
+      "ru": "скоростная ракета",
+      "zh_aliases": [
+        "高速火箭",
+        "HV火箭",
+        "高爆火箭"
+      ],
+      "en_aliases": [
+        "hv rocket",
+        "hv",
+        "hv rockets",
+        "hv me"
+      ],
+      "ru_aliases": [
+        "хв",
+        "хв ракета",
+        "хвшка",
+        "скоростная",
+        "скоростная ракета"
+      ]
+    },
+    {
+      "id": "incen_rocket",
+      "zh": "燃烧火箭弹",
+      "en": "incendiary rocket",
+      "ru": "зажигательная ракета",
+      "zh_aliases": [
+        "燃烧火箭弹",
+        "燃烧火箭",
+        "燃烧弹",
+        "火弹",
+        "燃烧"
+      ],
+      "en_aliases": [
+        "incendiary rocket",
+        "incen rocket",
+        "fire rocket",
+        "incen"
+      ],
+      "ru_aliases": [
+        "зажигалка",
+        "огненная ракета",
+        "зажиг",
+        "инсенка"
+      ]
+    },
+    {
+      "id": "c4",
+      "zh": "C4",
+      "en": "C4",
+      "ru": "сишка",
+      "zh_aliases": [
+        "C4",
+        "定时炸药"
+      ],
+      "en_aliases": [
+        "c4",
+        "timed explosive charge",
+        "timed explosive"
+      ],
+      "ru_aliases": [
+        "си4",
+        "с4",
+        "c4",
+        "сишки"
+      ]
+    },
+    {
+      "id": "satchel",
+      "zh": "炸药包",
+      "en": "satchel",
+      "ru": "бобовка",
+      "zh_aliases": [
+        "炸药包",
+        "书包"
+      ],
+      "en_aliases": [
+        "satchel charge",
+        "satchel"
+      ],
+      "ru_aliases": [
+        "бобовки",
+        "сачель",
+        "сатчель",
+        "взрывпакет"
+      ]
+    },
+    {
+      "id": "explo_ammo",
+      "zh": "爆炸弹",
+      "en": "explo ammo",
+      "ru": "разрывные",
+      "zh_aliases": [
+        "爆炸弹",
+        "爆破弹",
+        "爆炸子弹"
+      ],
+      "en_aliases": [
+        "explo ammo",
+        "explosive ammo",
+        "explosive rounds",
+        "explo"
+      ],
+      "ru_aliases": [
+        "разрывные патроны",
+        "разрывы",
+        "разрывуха",
+        "взрывные патроны",
+        "экспло"
+      ]
+    },
+    {
+      "id": "beancan",
+      "zh": "豆罐",
+      "en": "beancan",
+      "ru": "бобовая граната",
+      "zh_aliases": [
+        "豆罐雷",
+        "豆罐"
+      ],
+      "en_aliases": [
+        "beancan grenade",
+        "beancan"
+      ],
+      "ru_aliases": [
+        "бобовая",
+        "бобовка",
+        "граната из бобов",
+        "бобы"
+      ]
+    },
+    {
+      "id": "mlrs",
+      "zh": "MLRS",
+      "en": "MLRS",
+      "ru": "млрс",
+      "zh_aliases": [
+        "火箭炮",
+        "多管火箭"
+      ],
+      "en_aliases": [
+        "mlrs"
+      ],
+      "ru_aliases": [
+        "рсзо",
+        "град",
+        "mlrs",
+        "млрска"
+      ]
+    },
+    {
+      "id": "tc",
+      "zh": "TC",
+      "en": "TC",
+      "ru": "шкаф",
+      "zh_aliases": [
+        "领地柜",
+        "工具柜",
+        "TC"
+      ],
+      "en_aliases": [
+        "tool cupboard",
+        "cupboard",
+        "tc"
+      ],
+      "ru_aliases": [
+        "шкафчик",
+        "тс",
+        "tc",
+        "шкаф с инструментами"
+      ]
+    },
+    {
+      "id": "honeycomb",
+      "zh": "蜂窝",
+      "en": "honeycombed",
+      "ru": "буферки",
+      "zh_aliases": [
+        "蜂窝",
+        "蜂巢"
+      ],
+      "en_aliases": [
+        "honeycombed",
+        "honeycombing",
+        "honeycomb"
+      ],
+      "ru_aliases": [
+        "буферка",
+        "соты",
+        "забуферено",
+        "обстройка",
+        "буфер"
+      ]
+    },
+    {
+      "id": "airlock",
+      "zh": "气闸",
+      "en": "airlock",
+      "ru": "тамбур",
+      "zh_aliases": [
+        "气闸",
+        "门斗",
+        "双门"
+      ],
+      "en_aliases": [
+        "airlock"
+      ],
+      "ru_aliases": [
+        "предбанник",
+        "шлюз",
+        "эйрлок",
+        "тамбурок"
+      ]
+    },
+    {
+      "id": "bunker",
+      "zh": "地堡",
+      "en": "bunker",
+      "ru": "бункер",
+      "zh_aliases": [
+        "地堡",
+        "碉堡"
+      ],
+      "en_aliases": [
+        "bunker"
+      ],
+      "ru_aliases": [
+        "бункерка",
+        "бункерок",
+        "бункерная база"
+      ]
+    },
+    {
+      "id": "trap_base",
+      "zh": "陷阱房",
+      "en": "trap base",
+      "ru": "дом-ловушка",
+      "zh_aliases": [
+        "陷阱房",
+        "陷阱基地"
+      ],
+      "en_aliases": [
+        "trap base"
+      ],
+      "ru_aliases": [
+        "хата-ловушка",
+        "база-ловушка",
+        "трапка",
+        "трап база",
+        "ловушка"
+      ]
+    },
+    {
+      "id": "floor1",
+      "zh": "一楼",
+      "en": "first floor",
+      "ru": "первый этаж",
+      "zh_aliases": [
+        "一楼",
+        "地面层"
+      ],
+      "en_aliases": [
+        "first floor",
+        "ground floor",
+        "1st floor",
+        "bottom floor"
+      ],
+      "ru_aliases": [
+        "1 этаж",
+        "на первом",
+        "нижний этаж",
+        "первый"
+      ]
+    },
+    {
+      "id": "floor2",
+      "zh": "二楼",
+      "en": "second floor",
+      "ru": "второй этаж",
+      "zh_aliases": [
+        "二楼"
+      ],
+      "en_aliases": [
+        "second floor",
+        "2nd floor"
+      ],
+      "ru_aliases": [
+        "2 этаж",
+        "на втором",
+        "второй"
+      ]
+    },
+    {
+      "id": "floor3",
+      "zh": "三楼",
+      "en": "third floor",
+      "ru": "третий этаж",
+      "zh_aliases": [
+        "三楼"
+      ],
+      "en_aliases": [
+        "third floor",
+        "3rd floor"
+      ],
+      "ru_aliases": [
+        "3 этаж",
+        "на третьем",
+        "третий"
+      ]
+    },
+    {
+      "id": "roof",
+      "zh": "屋顶",
+      "en": "roof",
+      "ru": "крыша",
+      "zh_aliases": [
+        "屋顶",
+        "楼顶",
+        "房顶",
+        "天台"
+      ],
+      "en_aliases": [
+        "rooftop",
+        "roof"
+      ],
+      "ru_aliases": [
+        "на крыше",
+        "руф",
+        "верх",
+        "потолок"
+      ]
+    },
+    {
+      "id": "door",
+      "zh": "门",
+      "en": "door",
+      "ru": "дверь",
+      "zh_aliases": [
+        "门线",
+        "门口",
+        "大门",
+        "正门"
+      ],
+      "en_aliases": [
+        "front door",
+        "doorway",
+        "door"
+      ],
+      "ru_aliases": [
+        "двери",
+        "входная дверь",
+        "дверка",
+        "проход"
+      ]
+    },
+    {
+      "id": "garage",
+      "zh": "车库门",
+      "en": "garage door",
+      "ru": "гаражка",
+      "zh_aliases": [
+        "车库门"
+      ],
+      "en_aliases": [
+        "garage door",
+        "garage"
+      ],
+      "ru_aliases": [
+        "гаражная дверь",
+        "гаражки",
+        "гараж"
+      ]
+    },
+    {
+      "id": "armored_door",
+      "zh": "装甲门",
+      "en": "armored door",
+      "ru": "мвк дверь",
+      "zh_aliases": [
+        "装甲门"
+      ],
+      "en_aliases": [
+        "armored door",
+        "armoured door"
+      ],
+      "ru_aliases": [
+        "бронедверь",
+        "бронированная дверь",
+        "дверь из мвк",
+        "арморед дверь"
+      ]
+    },
+    {
+      "id": "sheet_door",
+      "zh": "铁门",
+      "en": "sheet metal door",
+      "ru": "железная дверь",
+      "zh_aliases": [
+        "铁门",
+        "钢板门"
+      ],
+      "en_aliases": [
+        "sheet metal door",
+        "sheet door",
+        "metal door"
+      ],
+      "ru_aliases": [
+        "железка",
+        "металлическая дверь",
+        "металка",
+        "жестянка",
+        "дверь из металла"
+      ]
+    },
+    {
+      "id": "wall",
+      "zh": "墙",
+      "en": "wall",
+      "ru": "стена",
+      "zh_aliases": [
+        "外墙",
+        "高墙",
+        "墙"
+      ],
+      "en_aliases": [
+        "external wall",
+        "high wall",
+        "wall"
+      ],
+      "ru_aliases": [
+        "стенка",
+        "забор",
+        "внешняя стена",
+        "высокая стена"
+      ]
+    },
+    {
+      "id": "window",
+      "zh": "窗户",
+      "en": "window",
+      "ru": "окно",
+      "zh_aliases": [
+        "窗户",
+        "窗口"
+      ],
+      "en_aliases": [
+        "window"
+      ],
+      "ru_aliases": [
+        "окошко",
+        "окна",
+        "бойница",
+        "оконный проем"
+      ]
+    },
+    {
+      "id": "foundation",
+      "zh": "地基",
+      "en": "foundation",
+      "ru": "фундамент",
+      "zh_aliases": [
+        "地基"
+      ],
+      "en_aliases": [
+        "foundation"
+      ],
+      "ru_aliases": [
+        "фунда",
+        "фундик",
+        "фундаменты",
+        "основание"
+      ]
+    },
+    {
+      "id": "turret",
+      "zh": "炮台",
+      "en": "turret",
+      "ru": "турель",
+      "zh_aliases": [
+        "自动炮台",
+        "炮台",
+        "机枪塔"
+      ],
+      "en_aliases": [
+        "auto turret",
+        "turret",
+        "turrent",
+        "turrents"
+      ],
+      "ru_aliases": [
+        "турелька",
+        "автотурель",
+        "автоматическая турель",
+        "турели"
+      ]
+    },
+    {
+      "id": "pipe",
+      "zh": "钢管",
+      "en": "metal pipe",
+      "ru": "труба",
+      "zh_aliases": [
+        "钢管",
+        "金属管",
+        "管子"
+      ],
+      "en_aliases": [
+        "metal pipe",
+        "pipes",
+        "pipe"
+      ],
+      "ru_aliases": [
+        "трубы",
+        "трубка",
+        "металлическая труба",
+        "железная труба"
+      ]
+    },
+    {
+      "id": "spring",
+      "zh": "弹簧",
+      "en": "metal spring",
+      "ru": "пружина",
+      "zh_aliases": [
+        "弹簧"
+      ],
+      "en_aliases": [
+        "metal spring",
+        "springs",
+        "spring"
+      ],
+      "ru_aliases": [
+        "пружины",
+        "пружинка",
+        "пружинки",
+        "металлическая пружина"
+      ]
+    },
+    {
+      "id": "gear",
+      "zh": "齿轮",
+      "en": "gears",
+      "ru": "шестеренка",
+      "zh_aliases": [
+        "齿轮"
+      ],
+      "en_aliases": [
+        "gears",
+        "gear"
+      ],
+      "ru_aliases": [
+        "шестеренки",
+        "шестерёнка",
+        "шестерни",
+        "шестерня"
+      ]
+    },
+    {
+      "id": "rifle_body",
+      "zh": "步枪枪身",
+      "en": "rifle body",
+      "ru": "корпус винтовки",
+      "zh_aliases": [
+        "步枪枪身",
+        "步枪身"
+      ],
+      "en_aliases": [
+        "rifle body"
+      ],
+      "ru_aliases": [
+        "корпус от винтовки",
+        "корпус на калаш",
+        "корпус калаша",
+        "райфл боди"
+      ]
+    },
+    {
+      "id": "smg_body",
+      "zh": "冲锋枪枪身",
+      "en": "smg body",
+      "ru": "корпус смг",
+      "zh_aliases": [
+        "冲锋枪枪身",
+        "冲锋身",
+        "微冲枪身"
+      ],
+      "en_aliases": [
+        "smg body"
+      ],
+      "ru_aliases": [
+        "смг боди",
+        "корпус пп",
+        "корпус от пп",
+        "корпус пистолета-пулемета"
+      ]
+    },
+    {
+      "id": "semi_body",
+      "zh": "半自动枪身",
+      "en": "semi body",
+      "ru": "корпус полуавтомата",
+      "zh_aliases": [
+        "半自动枪身",
+        "半自动身"
+      ],
+      "en_aliases": [
+        "semi automatic body",
+        "semi auto body",
+        "semi body"
+      ],
+      "ru_aliases": [
+        "корпус на берданку",
+        "корпус от берды",
+        "семи боди",
+        "корпус п/а",
+        "полуавтоматический корпус"
+      ]
+    },
+    {
+      "id": "sam",
+      "zh": "防空炮",
+      "en": "SAM site",
+      "ru": "пво",
+      "zh_aliases": [
+        "防空炮",
+        "防空"
+      ],
+      "en_aliases": [
+        "sam site",
+        "sam"
+      ],
+      "ru_aliases": [
+        "пвошка",
+        "зенитка",
+        "установка пво",
+        "сэмка"
+      ]
+    },
+    {
+      "id": "shotgun_trap",
+      "zh": "霰弹陷阱",
+      "en": "shotgun trap",
+      "ru": "гантрап",
+      "zh_aliases": [
+        "霰弹陷阱",
+        "枪陷阱"
+      ],
+      "en_aliases": [
+        "shotgun trap",
+        "shotty trap"
+      ],
+      "ru_aliases": [
+        "гантрапы",
+        "дробовик-ловушка",
+        "ловушка с дробовиком",
+        "шотган трап"
+      ]
+    },
+    {
+      "id": "upkeep",
+      "zh": "维护费",
+      "en": "upkeep",
+      "ru": "содержание",
+      "zh_aliases": [
+        "维护费",
+        "维修费",
+        "维护"
+      ],
+      "en_aliases": [
+        "upkeep"
+      ],
+      "ru_aliases": [
+        "содержание базы",
+        "апкип",
+        "на шкаф",
+        "обслуживание"
+      ]
+    },
+    {
+      "id": "respawn",
+      "zh": "复活",
+      "en": "respawn",
+      "ru": "респавн",
+      "zh_aliases": [
+        "复活",
+        "摸睡袋",
+        "起包",
+        "起床"
+      ],
+      "en_aliases": [
+        "respawn",
+        "respawns",
+        "respawning"
+      ],
+      "ru_aliases": [
+        "реснуться",
+        "ресаться",
+        "спавн",
+        "встать на спалке",
+        "возродиться"
+      ]
+    },
+    {
+      "id": "decay",
+      "zh": "腐蚀",
+      "en": "decay",
+      "ru": "гниение",
+      "zh_aliases": [
+        "腐蚀",
+        "腐烂",
+        "衰减"
+      ],
+      "en_aliases": [
+        "decaying",
+        "decay"
+      ],
+      "ru_aliases": [
+        "гниет",
+        "гниёт",
+        "сгнила",
+        "разрушение",
+        "дикей"
+      ]
+    },
+    {
+      "id": "card_red",
+      "zh": "红卡",
+      "en": "red keycard",
+      "ru": "красная карта",
+      "zh_aliases": [
+        "红卡"
+      ],
+      "en_aliases": [
+        "red keycard",
+        "red card",
+        "red key"
+      ],
+      "ru_aliases": [
+        "красная",
+        "красная ключ-карта",
+        "редка",
+        "красная карточка"
+      ]
+    },
+    {
+      "id": "card_green",
+      "zh": "绿卡",
+      "en": "green keycard",
+      "ru": "зеленая карта",
+      "zh_aliases": [
+        "绿卡"
+      ],
+      "en_aliases": [
+        "green keycard",
+        "green card",
+        "green key"
+      ],
+      "ru_aliases": [
+        "зелёная карта",
+        "зеленая",
+        "зеленая ключ-карта",
+        "гринка",
+        "зеленая карточка"
+      ]
+    },
+    {
+      "id": "card_blue",
+      "zh": "蓝卡",
+      "en": "blue keycard",
+      "ru": "синяя карта",
+      "zh_aliases": [
+        "蓝卡"
+      ],
+      "en_aliases": [
+        "blue keycard",
+        "blue card",
+        "blue key"
+      ],
+      "ru_aliases": [
+        "синяя",
+        "синяя ключ-карта",
+        "блюшка",
+        "синяя карточка"
+      ]
+    },
+    {
+      "id": "fuse",
+      "zh": "保险丝",
+      "en": "fuse",
+      "ru": "предохранитель",
+      "zh_aliases": [
+        "保险丝"
+      ],
+      "en_aliases": [
+        "fuse"
+      ],
+      "ru_aliases": [
+        "предик",
+        "предики",
+        "фьюз",
+        "предохранители"
+      ]
+    },
+    {
+      "id": "hack",
+      "zh": "开锁箱",
+      "en": "hack the crate",
+      "ru": "хакни ящик",
+      "zh_aliases": [
+        "黑锁箱",
+        "开锁箱",
+        "破解锁箱"
+      ],
+      "en_aliases": [
+        "hack crate",
+        "start hack",
+        "hacking"
+      ],
+      "ru_aliases": [
+        "активируй ящик",
+        "взломай ящик",
+        "хакни крейт",
+        "запусти ящик",
+        "взломать крейт"
+      ]
+    },
+    {
+      "id": "sulfur_ore",
+      "zh": "硫磺矿",
+      "en": "sulfur ore",
+      "ru": "серная руда",
+      "zh_aliases": [
+        "硫磺矿",
+        "硫矿",
+        "硫磺石"
+      ],
+      "en_aliases": [
+        "sulfur ore",
+        "sulphur ore",
+        "sulfur node"
+      ],
+      "ru_aliases": [
+        "руда серы",
+        "камень серы",
+        "нода серы",
+        "жила серы"
+      ]
+    },
+    {
+      "id": "sulfur",
+      "zh": "硫磺",
+      "en": "sulfur",
+      "ru": "сера",
+      "zh_aliases": [
+        "硫磺",
+        "硫",
+        "硫磺粉"
+      ],
+      "en_aliases": [
+        "sulfur",
+        "sulphur",
+        "sulf"
+      ],
+      "ru_aliases": [
+        "серка",
+        "переплавленная сера",
+        "сульфур"
+      ]
+    },
+    {
+      "id": "metal_ore",
+      "zh": "铁矿",
+      "en": "metal ore",
+      "ru": "железная руда",
+      "zh_aliases": [
+        "铁矿石",
+        "铁矿",
+        "金属矿"
+      ],
+      "en_aliases": [
+        "metal ore",
+        "metal node"
+      ],
+      "ru_aliases": [
+        "металлическая руда",
+        "руда металла",
+        "нода металла",
+        "камень металла"
+      ]
+    },
+    {
+      "id": "hqm",
+      "zh": "高金",
+      "en": "HQM",
+      "ru": "мвк",
+      "zh_aliases": [
+        "高质量金属",
+        "高级金属",
+        "高金",
+        "高质"
+      ],
+      "en_aliases": [
+        "high quality metal",
+        "high qual",
+        "hqm"
+      ],
+      "ru_aliases": [
+        "металл высокого качества",
+        "высококачественный металл",
+        "мвкшка",
+        "хкм"
+      ]
+    },
+    {
+      "id": "frags",
+      "zh": "铁片",
+      "en": "metal frags",
+      "ru": "металл",
+      "zh_aliases": [
+        "金属碎片",
+        "金属片",
+        "铁片"
+      ],
+      "en_aliases": [
+        "metal fragments",
+        "metal frags",
+        "frags",
+        "metal"
+      ],
+      "ru_aliases": [
+        "фрагменты металла",
+        "железо",
+        "фраги",
+        "мет"
+      ]
+    },
+    {
+      "id": "low_grade",
+      "zh": "低燃",
+      "en": "low grade",
+      "ru": "тнк",
+      "zh_aliases": [
+        "低级燃料",
+        "低燃",
+        "燃料",
+        "汽油"
+      ],
+      "en_aliases": [
+        "low grade fuel",
+        "low grade",
+        "lgf",
+        "fuel"
+      ],
+      "ru_aliases": [
+        "топливо низкого качества",
+        "топливо",
+        "бензин",
+        "бенз"
+      ]
+    },
+    {
+      "id": "gunpowder",
+      "zh": "火药",
+      "en": "gunpowder",
+      "ru": "порох",
+      "zh_aliases": [
+        "火药"
+      ],
+      "en_aliases": [
+        "gunpowder",
+        "gun powder"
+      ],
+      "ru_aliases": [
+        "порошок",
+        "гп",
+        "пороха"
+      ]
+    },
+    {
+      "id": "charcoal",
+      "zh": "木炭",
+      "en": "charcoal",
+      "ru": "уголь",
+      "zh_aliases": [
+        "木炭"
+      ],
+      "en_aliases": [
+        "charcoal"
+      ],
+      "ru_aliases": [
+        "древесный уголь",
+        "уголёк",
+        "уголек",
+        "угли"
+      ]
+    },
+    {
+      "id": "scrap",
+      "zh": "废料",
+      "en": "scrap",
+      "ru": "скрап",
+      "zh_aliases": [
+        "废料"
+      ],
+      "en_aliases": [
+        "scrap"
+      ],
+      "ru_aliases": [
+        "скрап",
+        "металлолом",
+        "лом"
+      ]
+    },
+    {
+      "id": "stone",
+      "zh": "石头",
+      "en": "stone",
+      "ru": "камень",
+      "zh_aliases": [
+        "石头",
+        "石料"
+      ],
+      "en_aliases": [
+        "stone"
+      ],
+      "ru_aliases": [
+        "камень",
+        "камни",
+        "камушек"
+      ]
+    },
+    {
+      "id": "wood",
+      "zh": "木头",
+      "en": "wood",
+      "ru": "дерево",
+      "zh_aliases": [
+        "木头",
+        "木材"
+      ],
+      "en_aliases": [
+        "wood"
+      ],
+      "ru_aliases": [
+        "дерево",
+        "дрова",
+        "лес",
+        "древесина"
+      ]
+    },
+    {
+      "id": "cloth",
+      "zh": "布",
+      "en": "cloth",
+      "ru": "ткань",
+      "zh_aliases": [
+        "布料"
+      ],
+      "en_aliases": [
+        "cloth"
+      ],
+      "ru_aliases": [
+        "ткань",
+        "тряпки",
+        "ткани"
+      ]
+    },
+    {
+      "id": "tech_trash",
+      "zh": "科技垃圾",
+      "en": "tech trash",
+      "ru": "микросхемы",
+      "zh_aliases": [
+        "科技垃圾"
+      ],
+      "en_aliases": [
+        "tech trash"
+      ],
+      "ru_aliases": [
+        "микросхемы",
+        "микрухи",
+        "теч трэш",
+        "техмусор",
+        "чипы"
+      ]
+    },
+    {
+      "id": "crude",
+      "zh": "原油",
+      "en": "crude oil",
+      "ru": "нефть",
+      "zh_aliases": [
+        "原油"
+      ],
+      "en_aliases": [
+        "crude oil",
+        "crude"
+      ],
+      "ru_aliases": [
+        "нефть",
+        "сырая нефть",
+        "сыруха",
+        "круд"
+      ]
+    },
+    {
+      "id": "diesel",
+      "zh": "柴油",
+      "en": "diesel",
+      "ru": "дизель",
+      "zh_aliases": [
+        "柴油"
+      ],
+      "en_aliases": [
+        "diesel fuel",
+        "diesel"
+      ],
+      "ru_aliases": [
+        "дизель",
+        "дизелька",
+        "солярка",
+        "дизельное топливо"
+      ]
+    },
+    {
+      "id": "gather",
+      "zh": "打资源",
+      "en": "farm",
+      "ru": "фарм",
+      "zh_aliases": [
+        "打资源",
+        "采资源",
+        "挖矿",
+        "采矿",
+        "耕种"
+      ],
+      "en_aliases": [
+        "farm",
+        "farming",
+        "gather"
+      ],
+      "ru_aliases": [
+        "фарм",
+        "фармить",
+        "добыча ресов",
+        "копать"
+      ]
+    },
+    {
+      "id": "recycle",
+      "zh": "去回收",
+      "en": "recycle",
+      "ru": "переработать",
+      "zh_aliases": [
+        "去回收",
+        "回收",
+        "分解",
+        "拆解"
+      ],
+      "en_aliases": [
+        "recycle",
+        "recycling"
+      ],
+      "ru_aliases": [
+        "переработать",
+        "на перераб",
+        "разобрать",
+        "перерабатывать"
+      ]
+    },
+    {
+      "id": "ammo",
+      "zh": "子弹",
+      "en": "ammo",
+      "ru": "патроны",
+      "zh_aliases": [
+        "子弹",
+        "弹药"
+      ],
+      "en_aliases": [
+        "ammo",
+        "bullets"
+      ],
+      "ru_aliases": [
+        "патроны",
+        "патрики",
+        "пульки",
+        "боеприпасы"
+      ]
+    },
+    {
+      "id": "medkit",
+      "zh": "医疗包",
+      "en": "medkit",
+      "ru": "аптечка",
+      "zh_aliases": [
+        "医疗包",
+        "大包"
+      ],
+      "en_aliases": [
+        "large medkit",
+        "medkit",
+        "meds"
+      ],
+      "ru_aliases": [
+        "аптечка",
+        "большая аптечка",
+        "медкит",
+        "аптека"
+      ]
+    },
+    {
+      "id": "syringe",
+      "zh": "医疗针",
+      "en": "syringe",
+      "ru": "шприц",
+      "zh_aliases": [
+        "医疗针"
+      ],
+      "en_aliases": [
+        "syringe"
+      ],
+      "ru_aliases": [
+        "шприц",
+        "шприцы",
+        "хилка",
+        "медицинский шприц"
+      ]
+    },
+    {
+      "id": "ak",
+      "zh": "AK",
+      "en": "AK",
+      "ru": "калаш",
+      "zh_aliases": [
+        "AK47",
+        "AK",
+        "突击步枪"
+      ],
+      "en_aliases": [
+        "ak47",
+        "ak-47",
+        "ak",
+        "assault rifle"
+      ],
+      "ru_aliases": [
+        "калаш",
+        "ак",
+        "ак-47",
+        "калашников"
+      ]
+    },
+    {
+      "id": "l96",
+      "zh": "L96",
+      "en": "L96",
+      "ru": "л96",
+      "zh_aliases": [
+        "L96",
+        "大狙"
+      ],
+      "en_aliases": [
+        "l96"
+      ],
+      "ru_aliases": [
+        "л96",
+        "эл96",
+        "авик",
+        "снайперка",
+        "L96"
+      ]
+    },
+    {
+      "id": "bolt",
+      "zh": "栓狙",
+      "en": "bolty",
+      "ru": "болтовка",
+      "zh_aliases": [
+        "栓狙",
+        "栓动步枪",
+        "栓动"
+      ],
+      "en_aliases": [
+        "bolt action rifle",
+        "bolt action",
+        "bolty",
+        "bolt"
+      ],
+      "ru_aliases": [
+        "болтовка",
+        "болт",
+        "болтяра",
+        "снайпа"
+      ]
+    },
+    {
+      "id": "mp5",
+      "zh": "MP5",
+      "en": "MP5",
+      "ru": "мп5",
+      "zh_aliases": [
+        "MP5"
+      ],
+      "en_aliases": [
+        "mp5a4",
+        "mp5"
+      ],
+      "ru_aliases": [
+        "мп5",
+        "мпшка",
+        "эмпэшка",
+        "MP5"
+      ]
+    },
+    {
+      "id": "lr",
+      "zh": "LR-300",
+      "en": "LR-300",
+      "ru": "лрка",
+      "zh_aliases": [
+        "LR300",
+        "LR-300",
+        "LR"
+      ],
+      "en_aliases": [
+        "lr300",
+        "lr-300",
+        "lr"
+      ],
+      "ru_aliases": [
+        "лрка",
+        "лр-300",
+        "лр",
+        "элка",
+        "LR-300"
+      ]
+    },
+    {
+      "id": "m249",
+      "zh": "M249",
+      "en": "M249",
+      "ru": "м249",
+      "zh_aliases": [
+        "M249",
+        "机枪"
+      ],
+      "en_aliases": [
+        "m249",
+        "m2"
+      ],
+      "ru_aliases": [
+        "м249",
+        "пулик",
+        "пулемёт",
+        "M249"
+      ]
+    },
+    {
+      "id": "sar",
+      "zh": "半自动",
+      "en": "SAR",
+      "ru": "берданка",
+      "zh_aliases": [
+        "半自动步枪",
+        "半自动",
+        "SAR"
+      ],
+      "en_aliases": [
+        "semi auto rifle",
+        "semi rifle",
+        "sar",
+        "semi"
+      ],
+      "ru_aliases": [
+        "берданка",
+        "берда",
+        "полуавтомат",
+        "сарка",
+        "сар"
+      ]
+    },
+    {
+      "id": "thompson",
+      "zh": "汤普森",
+      "en": "Thompson",
+      "ru": "томик",
+      "zh_aliases": [
+        "汤普森",
+        "汤姆逊"
+      ],
+      "en_aliases": [
+        "thompson",
+        "tommy"
+      ],
+      "ru_aliases": [
+        "томик",
+        "томпсон",
+        "томми",
+        "томми-ган"
+      ]
+    },
+    {
+      "id": "smg",
+      "zh": "冲锋枪",
+      "en": "custom SMG",
+      "ru": "смг",
+      "zh_aliases": [
+        "自制冲锋枪",
+        "冲锋枪"
+      ],
+      "en_aliases": [
+        "custom smg",
+        "smg"
+      ],
+      "ru_aliases": [
+        "смг",
+        "смгшка",
+        "кастомка",
+        "кастом смг"
+      ]
+    },
+    {
+      "id": "minicopter",
+      "zh": "小飞机",
+      "en": "minicopter",
+      "ru": "коптер",
+      "zh_aliases": [
+        "小飞机",
+        "小直升机",
+        "迷你直升机"
+      ],
+      "en_aliases": [
+        "minicopter",
+        "mini copter",
+        "mini"
+      ],
+      "ru_aliases": [
+        "коптер",
+        "миникоптер",
+        "миник",
+        "вертик"
+      ]
+    },
+    {
+      "id": "scrap_heli",
+      "zh": "运输直升机",
+      "en": "scrap heli",
+      "ru": "корова",
+      "zh_aliases": [
+        "运输直升机",
+        "废料直升机",
+        "运输机",
+        "大飞机"
+      ],
+      "en_aliases": [
+        "scrap heli",
+        "scrap helicopter",
+        "transport heli",
+        "scrappy"
+      ],
+      "ru_aliases": [
+        "корова",
+        "транспортник",
+        "большой коптер",
+        "скрап хели"
+      ]
+    },
+    {
+      "id": "boat",
+      "zh": "小船",
+      "en": "boat",
+      "ru": "лодка",
+      "zh_aliases": [
+        "小船",
+        "汽艇",
+        "快艇",
+        "船"
+      ],
+      "en_aliases": [
+        "rhib",
+        "rowboat",
+        "boat"
+      ],
+      "ru_aliases": [
+        "лодка",
+        "моторка",
+        "катер",
+        "лодочка"
+      ]
+    },
+    {
+      "id": "sub",
+      "zh": "潜艇",
+      "en": "submarine",
+      "ru": "подлодка",
+      "zh_aliases": [
+        "潜艇"
+      ],
+      "en_aliases": [
+        "submarine",
+        "sub"
+      ],
+      "ru_aliases": [
+        "подлодка",
+        "субмарина",
+        "подводная лодка",
+        "саб"
+      ]
+    },
+    {
+      "id": "horse",
+      "zh": "马",
+      "en": "horse",
+      "ru": "лошадь",
+      "zh_aliases": [
+        "马匹"
+      ],
+      "en_aliases": [
+        "horse"
+      ],
+      "ru_aliases": [
+        "лошадь",
+        "конь",
+        "коняшка",
+        "лошадка"
+      ]
+    },
+    {
+      "id": "car",
+      "zh": "车",
+      "en": "car",
+      "ru": "машина",
+      "zh_aliases": [
+        "汽车",
+        "模块车"
+      ],
+      "en_aliases": [
+        "modular car",
+        "car"
+      ],
+      "ru_aliases": [
+        "машина",
+        "тачка",
+        "авто",
+        "модульная машина"
+      ]
+    },
+    {
+      "id": "train",
+      "zh": "火车",
+      "en": "train",
+      "ru": "поезд",
+      "zh_aliases": [
+        "火车",
+        "列车"
+      ],
+      "en_aliases": [
+        "workcart",
+        "train"
+      ],
+      "ru_aliases": [
+        "поезд",
+        "вагонетка",
+        "локомотив",
+        "дрезина"
+      ]
+    },
+    {
+      "id": "planter",
+      "zh": "种植箱",
+      "en": "planter",
+      "ru": "грядка",
+      "zh_aliases": [
+        "种植箱",
+        "花盆"
+      ],
+      "en_aliases": [
+        "planter box",
+        "planter"
+      ],
+      "ru_aliases": [
+        "грядка",
+        "грядки",
+        "клумба",
+        "плантер"
+      ]
+    },
+    {
+      "id": "clone",
+      "zh": "克隆",
+      "en": "clone",
+      "ru": "клон",
+      "zh_aliases": [
+        "克隆体",
+        "克隆"
+      ],
+      "en_aliases": [
+        "clone"
+      ],
+      "ru_aliases": [
+        "клон",
+        "клоны",
+        "клонировать",
+        "черенок"
+      ]
+    },
+    {
+      "id": "berry",
+      "zh": "浆果",
+      "en": "berries",
+      "ru": "ягоды",
+      "zh_aliases": [
+        "浆果"
+      ],
+      "en_aliases": [
+        "berries",
+        "berry"
+      ],
+      "ru_aliases": [
+        "ягоды",
+        "ягода",
+        "ягодки"
+      ]
+    },
+    {
+      "id": "hemp",
+      "zh": "亚麻",
+      "en": "hemp",
+      "ru": "конопля",
+      "zh_aliases": [
+        "亚麻",
+        "大麻"
+      ],
+      "en_aliases": [
+        "hemp"
+      ],
+      "ru_aliases": [
+        "конопля",
+        "кусты",
+        "трава",
+        "хемп"
+      ]
+    },
+    {
+      "id": "grow",
+      "zh": "种田",
+      "en": "grow crops",
+      "ru": "выращивать",
+      "zh_aliases": [
+        "种田",
+        "种地",
+        "种菜"
+      ],
+      "en_aliases": [
+        "grow crops",
+        "plant crops"
+      ],
+      "ru_aliases": [
+        "выращивать",
+        "сажать",
+        "фермерить",
+        "делать ферму"
+      ]
+    },
+    {
+      "id": "group_up",
+      "zh": "集合",
+      "en": "group up",
+      "ru": "собираемся",
+      "zh_aliases": [
+        "集合",
+        "汇合",
+        "会合",
+        "抱团集结"
+      ],
+      "en_aliases": [
+        "group up",
+        "regroup",
+        "meet up",
+        "stack up",
+        "stacking"
+      ],
+      "ru_aliases": [
+        "собираемся",
+        "группаемся",
+        "сбор",
+        "стягиваемся"
+      ]
+    },
+    {
+      "id": "wait",
+      "zh": "等我",
+      "en": "wait for me",
+      "ru": "подожди",
+      "zh_aliases": [
+        "等我",
+        "等一下",
+        "等等"
+      ],
+      "en_aliases": [
+        "wait for me",
+        "wait up",
+        "wait"
+      ],
+      "ru_aliases": [
+        "подожди",
+        "жди меня",
+        "стой",
+        "погоди"
+      ]
+    },
+    {
+      "id": "hurry",
+      "zh": "快点",
+      "en": "hurry up",
+      "ru": "быстрее",
+      "zh_aliases": [
+        "快点",
+        "快来",
+        "赶紧"
+      ],
+      "en_aliases": [
+        "hurry up",
+        "hurry",
+        "come quick"
+      ],
+      "ru_aliases": [
+        "быстрее",
+        "бегом",
+        "фастом",
+        "давай быстрее"
+      ]
+    },
+    {
+      "id": "careful",
+      "zh": "小心",
+      "en": "careful",
+      "ru": "аккуратно",
+      "zh_aliases": [
+        "小心",
+        "注意"
+      ],
+      "en_aliases": [
+        "be careful",
+        "careful",
+        "watch out"
+      ],
+      "ru_aliases": [
+        "аккуратно",
+        "осторожно",
+        "не спеши",
+        "чекай"
+      ]
+    },
+    {
+      "id": "help",
+      "zh": "支援",
+      "en": "need backup",
+      "ru": "хелп",
+      "zh_aliases": [
+        "需要支援",
+        "来帮忙",
+        "支援",
+        "帮忙",
+        "救命"
+      ],
+      "en_aliases": [
+        "need backup",
+        "need help",
+        "backup",
+        "help me",
+        "help"
+      ],
+      "ru_aliases": [
+        "хелп",
+        "хелпа",
+        "помогите",
+        "нужна помощь",
+        "ко мне"
+      ]
+    },
+    {
+      "id": "come_back",
+      "zh": "回来",
+      "en": "come back",
+      "ru": "возвращайся",
+      "zh_aliases": [
+        "快回来",
+        "回来"
+      ],
+      "en_aliases": [
+        "get back here",
+        "come back"
+      ],
+      "ru_aliases": [
+        "возвращайся",
+        "назад",
+        "обратно",
+        "бэк"
+      ]
+    },
+    {
+      "id": "resupply",
+      "zh": "回家补给",
+      "en": "back to base to resupply",
+      "ru": "пополниться",
+      "zh_aliases": [
+        "回家补给",
+        "回去补给",
+        "补给"
+      ],
+      "en_aliases": [
+        "go resupply",
+        "resupply",
+        "restock"
+      ],
+      "ru_aliases": [
+        "пополниться",
+        "на базу за лутом",
+        "за ресами домой",
+        "дозакуп"
+      ]
+    },
+    {
+      "id": "go_home",
+      "zh": "回家",
+      "en": "go back to base",
+      "ru": "домой",
+      "zh_aliases": [
+        "回家"
+      ],
+      "en_aliases": [
+        "go back to base",
+        "back to base",
+        "go home",
+        "head home",
+        "head back"
+      ],
+      "ru_aliases": [
+        "домой",
+        "на базу",
+        "в хату",
+        "обратно на базу"
+      ]
+    },
+    {
+      "id": "wipe",
+      "zh": "擦图",
+      "en": "wipe",
+      "ru": "вайп",
+      "zh_aliases": [
+        "擦图",
+        "清图",
+        "删档",
+        "新图"
+      ],
+      "en_aliases": [
+        "wipe day",
+        "wiped",
+        "wipe"
+      ],
+      "ru_aliases": [
+        "вайп",
+        "вайп день",
+        "вайпнулся",
+        "новый вайп"
+      ]
+    },
+    {
+      "id": "online",
+      "zh": "在线",
+      "en": "online",
+      "ru": "онлайн",
+      "zh_aliases": [
+        "在线"
+      ],
+      "en_aliases": [
+        "online"
+      ],
+      "ru_aliases": [
+        "онлайн",
+        "в сети",
+        "в онлайне",
+        "в игре"
+      ]
+    },
+    {
+      "id": "offline",
+      "zh": "离线",
+      "en": "offline",
+      "ru": "оффлайн",
+      "zh_aliases": [
+        "离线",
+        "下线"
+      ],
+      "en_aliases": [
+        "offline"
+      ],
+      "ru_aliases": [
+        "оффлайн",
+        "офлайн",
+        "офф",
+        "не в сети"
+      ]
+    },
+    {
+      "id": "elec_power",
+      "zh": "通电",
+      "en": "powered",
+      "ru": "запитано",
+      "zh_aliases": [
+        "通电",
+        "供电",
+        "接电",
+        "没通电"
+      ],
+      "en_aliases": [
+        "not powered",
+        "unpowered",
+        "no power",
+        "powered"
+      ],
+      "ru_aliases": [
+        "запитано",
+        "есть питание",
+        "электричество",
+        "подключено",
+        "обесточено"
+      ]
+    },
+    {
+      "id": "battery",
+      "zh": "电池",
+      "en": "battery",
+      "ru": "аккумулятор",
+      "zh_aliases": [
+        "大电池",
+        "蓄电池",
+        "电池"
+      ],
+      "en_aliases": [
+        "large battery",
+        "small battery",
+        "battery"
+      ],
+      "ru_aliases": [
+        "аккумулятор",
+        "аккум",
+        "батарея",
+        "батарейка"
+      ]
+    },
+    {
+      "id": "windmill",
+      "zh": "风机",
+      "en": "wind turbine",
+      "ru": "ветряк",
+      "zh_aliases": [
+        "风力发电机",
+        "风机",
+        "风车"
+      ],
+      "en_aliases": [
+        "wind turbine",
+        "windmill"
+      ],
+      "ru_aliases": [
+        "ветряк",
+        "ветрогенератор",
+        "ветрянка",
+        "ветряная турбина"
+      ]
+    },
+    {
+      "id": "solar",
+      "zh": "太阳能板",
+      "en": "solar panel",
+      "ru": "солнечная панель",
+      "zh_aliases": [
+        "太阳能板",
+        "光伏板"
+      ],
+      "en_aliases": [
+        "solar panel"
+      ],
+      "ru_aliases": [
+        "солнечная панель",
+        "солнечка",
+        "панелька",
+        "солнечная батарея"
+      ]
+    },
+    {
+      "id": "sleeping_bag",
+      "zh": "睡袋",
+      "en": "sleeping bag",
+      "ru": "спальник",
+      "zh_aliases": [
+        "睡袋",
+        "铺睡袋",
+        "放睡袋"
+      ],
+      "en_aliases": [
+        "sleeping bag",
+        "bag",
+        "bag me",
+        "bag him",
+        "bagged"
+      ],
+      "ru_aliases": [
+        "спальник",
+        "спалка",
+        "бэг",
+        "точка респа",
+        "спалку",
+        "спальники"
+      ]
+    },
+    {
+      "id": "fob",
+      "zh": "FOB",
+      "en": "FOB",
+      "ru": "фоб",
+      "zh_aliases": [
+        "前线基地",
+        "炸家基地",
+        "FOB"
+      ],
+      "en_aliases": [
+        "raid base",
+        "fob"
+      ],
+      "ru_aliases": [
+        "фоб",
+        "рейд-кибитка",
+        "рейд-база",
+        "рейд-будка",
+        "FOB"
+      ]
+    },
+    {
+      "id": "juiced",
+      "zh": "超肥",
+      "en": "juiced",
+      "ru": "жирный",
+      "zh_aliases": [
+        "超肥",
+        "富得流油"
+      ],
+      "en_aliases": [
+        "juiced",
+        "so much juice",
+        "juice"
+      ],
+      "ru_aliases": [
+        "жирный",
+        "жир",
+        "налутанный",
+        "упакованный",
+        "заряженный"
+      ]
+    },
+    {
+      "id": "grub",
+      "zh": "老六",
+      "en": "grub",
+      "ru": "крыса",
+      "zh_aliases": [
+        "老六",
+        "裸吊偷袭"
+      ],
+      "en_aliases": [
+        "grubbing",
+        "grub"
+      ],
+      "ru_aliases": [
+        "крыса",
+        "граб",
+        "краб",
+        "грабер",
+        "двушечник"
+      ]
+    },
+    {
+      "id": "tac_gloves",
+      "zh": "战术手套",
+      "en": "tactical gloves",
+      "ru": "тактические перчатки",
+      "zh_aliases": [
+        "战术手套",
+        "战手"
+      ],
+      "en_aliases": [
+        "tactical gloves",
+        "tac gloves"
+      ],
+      "ru_aliases": [
+        "тактические перчатки",
+        "тактики",
+        "перчатки",
+        "перчи"
+      ]
+    },
+    {
+      "id": "ladder",
+      "zh": "梯子",
+      "en": "ladder",
+      "ru": "лестница",
+      "zh_aliases": [
+        "梯子",
+        "木梯",
+        "爬梯"
+      ],
+      "en_aliases": [
+        "wooden ladder",
+        "ladder"
+      ],
+      "ru_aliases": [
+        "лестница",
+        "деревянная лестница",
+        "лесенка",
+        "штурмовая лестница"
+      ]
+    },
+    {
+      "id": "conveyor",
+      "zh": "传送带",
+      "en": "industrial conveyor",
+      "ru": "конвейер",
+      "zh_aliases": [
+        "工业传送带",
+        "自动化缓存",
+        "传送带"
+      ],
+      "en_aliases": [
+        "industrial conveyor",
+        "conveyor"
+      ],
+      "ru_aliases": [
+        "конвейер",
+        "промышленный конвейер",
+        "автосортировка",
+        "сортировщик"
+      ]
+    },
+    {
+      "id": "tower",
+      "zh": "塔楼",
+      "en": "tower",
+      "ru": "вышка",
+      "zh_aliases": [
+        "塔楼",
+        "狙击塔",
+        "瞭望塔"
+      ],
+      "en_aliases": [
+        "roofcamp tower",
+        "watchtower",
+        "tower"
+      ],
+      "ru_aliases": [
+        "вышка",
+        "башня",
+        "отстрелка",
+        "снайперская вышка",
+        "руфкемп-вышка"
+      ]
+    },
+    {
+      "id": "glaze",
+      "zh": "狂舔",
+      "en": "glazing",
+      "ru": "облизывать",
+      "zh_aliases": [
+        "狂舔",
+        "尬吹",
+        "拍马屁"
+      ],
+      "en_aliases": [
+        "holy glaze",
+        "glazing",
+        "glaze"
+      ],
+      "ru_aliases": [
+        "облизывать",
+        "подлизываться",
+        "глейзить",
+        "нахваливать",
+        "подлиз"
+      ]
+    },
+    {
+      "id": "jackhammer",
+      "zh": "电镐",
+      "en": "jackhammer",
+      "ru": "отбойник",
+      "zh_aliases": [
+        "电镐",
+        "冲击钻"
+      ],
+      "en_aliases": [
+        "jackhammer",
+        "jackhammers",
+        "jacky",
+        "jackys",
+        "jackies"
+      ],
+      "ru_aliases": [
+        "отбойник",
+        "отбойный молоток",
+        "джекхаммер",
+        "бур",
+        "отбойником"
+      ]
+    },
+    {
+      "id": "builder",
+      "zh": "建筑师",
+      "en": "builder",
+      "ru": "билдер",
+      "zh_aliases": [
+        "建筑师",
+        "建造师",
+        "建筑工"
+      ],
+      "en_aliases": [
+        "builder",
+        "builders"
+      ],
+      "ru_aliases": [
+        "билдер",
+        "строитель",
+        "застройщик",
+        "прораб"
+      ]
+    },
+    {
+      "id": "door_code",
+      "zh": "密码",
+      "en": "code",
+      "ru": "код",
+      "zh_aliases": [
+        "门锁密码",
+        "密码"
+      ],
+      "en_aliases": [
+        "door code",
+        "code"
+      ],
+      "ru_aliases": [
+        "код",
+        "пароль",
+        "код от двери",
+        "код от замка"
+      ]
+    },
+    {
+      "id": "open_core",
+      "zh": "开放式核心",
+      "en": "open core",
+      "ru": "опенкор",
+      "zh_aliases": [
+        "开放式核心",
+        "开放核心"
+      ],
+      "en_aliases": [
+        "open core",
+        "wall oc",
+        "oc"
+      ],
+      "ru_aliases": [
+        "опенкор",
+        "опен кор"
+      ]
+    },
+    {
+      "id": "revive_me",
+      "zh": "拉我",
+      "en": "revive me",
+      "ru": "подними",
+      "zh_aliases": [
+        "拉我",
+        "救我"
+      ],
+      "en_aliases": [
+        "revive me",
+        "res me",
+        "rez me",
+        "pick me up"
+      ],
+      "ru_aliases": [
+        "подними",
+        "ресни",
+        "ресни меня"
+      ]
+    },
+    {
+      "id": "doorcamp",
+      "zh": "蹲门",
+      "en": "doorcampers",
+      "ru": "кемперы у двери",
+      "zh_aliases": [
+        "蹲门",
+        "门口有人蹲",
+        "蹲门口",
+        "老六蹲门"
+      ],
+      "en_aliases": [
+        "doorcamp",
+        "doorcamper",
+        "doorcampers",
+        "door camping"
+      ],
+      "ru_aliases": [
+        "кемперят дверь",
+        "у двери сидят"
+      ]
+    },
+    {
+      "id": "compound",
+      "zh": "大墙外院",
+      "en": "compound",
+      "ru": "компаунд",
+      "zh_aliases": [
+        "大墙外院",
+        "外院",
+        "大墙院子"
+      ],
+      "en_aliases": [
+        "compound"
+      ],
+      "ru_aliases": [
+        "компаунд"
+      ]
+    },
+    {
+      "id": "bed",
+      "zh": "床",
+      "en": "bed",
+      "ru": "кровать",
+      "zh_aliases": [
+        "床"
+      ],
+      "en_aliases": [
+        "bed",
+        "beds"
+      ],
+      "ru_aliases": [
+        "кровать"
+      ]
+    },
+    {
+      "id": "foundy_wipe",
+      "zh": "连地基拆平",
+      "en": "foundy wipe",
+      "ru": "снести в фундамент",
+      "zh_aliases": [
+        "连地基拆平",
+        "拆地基",
+        "抄穿地基"
+      ],
+      "en_aliases": [
+        "foundy wipe",
+        "foundation wipe",
+        "foundy"
+      ],
+      "ru_aliases": [
+        "снести в фундамент"
+      ]
+    },
+    {
+      "id": "abandoned_military",
+      "zh": "废弃军事基地",
+      "en": "Abandoned Military Base",
+      "ru": "заброшенная военка",
+      "zh_aliases": [
+        "废弃军事基地",
+        "废军",
+        "沙漠军事基地"
+      ],
+      "en_aliases": [
+        "abandoned military base",
+        "abandoned mil",
+        "desert military"
+      ],
+      "ru_aliases": [
+        "заброшенная военка"
+      ]
+    },
+    {
+      "id": "f1_kill",
+      "zh": "按F1自杀回城",
+      "en": "F1 kill",
+      "ru": "ф1 килл",
+      "zh_aliases": [
+        "按F1自杀回城",
+        "F1自杀",
+        "自杀回城"
+      ],
+      "en_aliases": [
+        "f1 kill",
+        "imma f1",
+        "f1 get more",
+        "f1 back"
+      ],
+      "ru_aliases": [
+        "ф1 килл"
+      ]
+    },
+    {
+      "id": "depo",
+      "zh": "存物资",
+      "en": "depo",
+      "ru": "депнуть",
+      "zh_aliases": [
+        "存物资",
+        "回家存",
+        "先存"
+      ],
+      "en_aliases": [
+        "depo",
+        "deposit",
+        "depo loot"
+      ],
+      "ru_aliases": [
+        "депнуть"
+      ]
+    },
+    {
+      "id": "give_leader",
+      "zh": "给队长",
+      "en": "give leader",
+      "ru": "дай лидера",
+      "zh_aliases": [
+        "给队长",
+        "转队长"
+      ],
+      "en_aliases": [
+        "give leader",
+        "pass leader"
+      ],
+      "ru_aliases": [
+        "дай лидера"
+      ]
+    },
+    {
+      "id": "discord",
+      "zh": "Discord",
+      "en": "Discord",
+      "ru": "Discord",
+      "zh_aliases": [
+        "dc",
+        "语音"
+      ],
+      "en_aliases": [
+        "dc",
+        "discord"
+      ],
+      "ru_aliases": [
+        "дискорд",
+        "дс"
+      ]
+    }
+  ]
+}

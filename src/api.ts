@@ -4,7 +4,10 @@ import type {
   BotConfig,
   BotStatusResponse,
   ClanMessage,
+  CustomApiPolicy,
+  CustomApiTestResult,
   DeployProgress,
+  DsRoutePolicy,
   EnvSetupProgress,
   GameWatchStatus,
   GatewayStatus,
@@ -21,8 +24,10 @@ import type {
   SourceLang,
   SystemInfo,
   TargetLang,
+  TranslateBackendConfig,
   TranslatePrefs,
   TranslateResult,
+  TranslateRoute,
   TranslationTier,
   UiLang,
   VaultStatus,
@@ -41,7 +46,7 @@ declare global {
   }
 }
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 
 export function isTauriRuntime(): boolean {
   return Boolean(typeof window !== 'undefined' && window.__TAURI_INTERNALS__?.invoke);
@@ -1597,16 +1602,168 @@ export async function clearRustPlusBotLogs(): Promise<void> {
   }
 }
 
+export type TranslateBackendConfigPatch = Partial<
+  Omit<TranslateBackendConfig, 'hasCustomApiKey' | 'maskedCustomApiKey' | 'dpapiProtected' | 'prefs'>
+> & {
+  prefs?: Partial<TranslateBackendConfig['prefs']>;
+  customApiKey?: string;
+  clearCustomApiKey?: boolean;
+};
+
+let previewCustomApiKey = '';
+let previewTranslateCfg: TranslateBackendConfig = {
+  mode: 'hybrid',
+  dsPolicy: 'smart',
+  customPolicy: 'always',
+  gatewayUrl: DEFAULT_GATEWAY_URL,
+  cloudEnabled: true,
+  routerThreshold: 0.3,
+  customBaseUrl: '',
+  customModel: 'deepseek-chat',
+  hasCustomApiKey: false,
+  maskedCustomApiKey: '',
+  dpapiProtected: true,
+  prefs: {
+    style: DEFAULT_TRANSLATE_PREFS.style,
+    rustSlang: DEFAULT_TRANSLATE_PREFS.rustSlang,
+    preserveEntities: DEFAULT_TRANSLATE_PREFS.preserveEntities,
+    concise: DEFAULT_TRANSLATE_PREFS.concise,
+    temperature: DEFAULT_TRANSLATE_PREFS.temperature,
+    customGlossary: [...DEFAULT_TRANSLATE_PREFS.customGlossary],
+  },
+};
+
+function maskApiKeyPreview(key: string): string {
+  const clean = key.trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}••••`;
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
+function clonePreviewTranslateCfg(): TranslateBackendConfig {
+  return {
+    ...previewTranslateCfg,
+    prefs: {
+      ...previewTranslateCfg.prefs,
+      customGlossary: [...previewTranslateCfg.prefs.customGlossary],
+    },
+  };
+}
+
+export async function getTranslateBackendConfig(): Promise<TranslateBackendConfig> {
+  if (!isDesktopApp() || isTauriRuntime()) {
+    return clonePreviewTranslateCfg();
+  }
+  const res = await fetchWithTimeout('/api/translate/config', { method: 'GET' }, 4000);
+  const body = (await res.json().catch(() => ({}))) as TranslateBackendConfig & { error?: string };
+  if (!res.ok) {
+    throw new Error(body.error || `读取翻译引擎配置失败 (${res.status})`);
+  }
+  return body;
+}
+
+export async function saveTranslateBackendConfig(
+  patch: TranslateBackendConfigPatch
+): Promise<TranslateBackendConfig> {
+  if (!isDesktopApp() || isTauriRuntime()) {
+    if (patch.clearCustomApiKey) {
+      previewCustomApiKey = '';
+    } else if (typeof patch.customApiKey === 'string' && patch.customApiKey.trim()) {
+      previewCustomApiKey = patch.customApiKey.trim();
+    }
+    previewTranslateCfg = {
+      ...previewTranslateCfg,
+      mode: patch.mode ?? previewTranslateCfg.mode,
+      dsPolicy: patch.dsPolicy ?? previewTranslateCfg.dsPolicy,
+      customPolicy: patch.customPolicy ?? previewTranslateCfg.customPolicy,
+      gatewayUrl: patch.gatewayUrl !== undefined ? normalizeGatewayUrl(patch.gatewayUrl) : previewTranslateCfg.gatewayUrl,
+      cloudEnabled: patch.cloudEnabled ?? previewTranslateCfg.cloudEnabled,
+      routerThreshold: patch.routerThreshold ?? previewTranslateCfg.routerThreshold,
+      customBaseUrl: patch.customBaseUrl !== undefined ? patch.customBaseUrl.trim() : previewTranslateCfg.customBaseUrl,
+      customModel: patch.customModel !== undefined ? patch.customModel.trim() : previewTranslateCfg.customModel,
+      hasCustomApiKey: Boolean(previewCustomApiKey),
+      maskedCustomApiKey: maskApiKeyPreview(previewCustomApiKey),
+      prefs: patch.prefs
+        ? {
+            ...previewTranslateCfg.prefs,
+            ...patch.prefs,
+            customGlossary: patch.prefs.customGlossary ?? previewTranslateCfg.prefs.customGlossary,
+          }
+        : previewTranslateCfg.prefs,
+    };
+    return clonePreviewTranslateCfg();
+  }
+  const res = await fetchWithTimeout(
+    '/api/translate/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    6000
+  );
+  const body = (await res.json().catch(() => ({}))) as TranslateBackendConfig & { error?: string };
+  if (!res.ok) {
+    throw new Error(body.error || `保存翻译引擎配置失败 (${res.status})`);
+  }
+  return body;
+}
+
+export async function testCustomApiConnection(payload: {
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+}): Promise<CustomApiTestResult> {
+  if (!isDesktopApp() || isTauriRuntime()) {
+    await delay(220);
+    const endpoint = (payload.baseUrl ?? previewTranslateCfg.customBaseUrl).trim();
+    const model = (payload.model ?? previewTranslateCfg.customModel).trim() || 'deepseek-chat';
+    const key = (payload.apiKey ?? previewCustomApiKey).trim();
+    if (!endpoint) {
+      return { ok: false, endpoint, model, translatedText: '', latencyMs: 8, error: '请先填写 Base URL' };
+    }
+    if (!key) {
+      return { ok: false, endpoint, model, translatedText: '', latencyMs: 10, error: '请先填写 API Key' };
+    }
+    return {
+      ok: true,
+      endpoint,
+      model,
+      translatedText: 'Kestrel, drop a bag at M14—full squad doorcamping outside.',
+      latencyMs: 242,
+    };
+  }
+  const res = await fetchWithTimeout(
+    '/api/translate/test-custom',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    15_000
+  );
+  const body = (await res.json().catch(() => ({}))) as Partial<CustomApiTestResult> & { error?: string };
+  return {
+    ok: Boolean(res.ok && body.ok),
+    endpoint: body.endpoint || payload.baseUrl || '',
+    model: body.model || payload.model || '',
+    translatedText: body.translatedText || '',
+    latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : 0,
+    error: body.error || (!res.ok ? `测试请求失败 (${res.status})` : undefined),
+  };
+}
+
 async function callCloudTranslate(
   clean: string,
   sourceLang: SourceLang,
   targetLang: TargetLang,
-  tier: TranslationTier,
+  alwaysCloud: boolean,
   gatewayUrl: string,
   prefs: TranslatePrefs,
   forceFallback = false
 ): Promise<TranslateResult> {
   const t0 = performance.now();
+  const route: TranslateRoute = alwaysCloud ? 'cloud' : 'hybrid_cloud';
   const requestPayload = {
     text: clean,
     sourceLang,
@@ -1662,7 +1819,7 @@ async function callCloudTranslate(
         translatedText: '',
         sourceLang,
         targetLang,
-        route: tier === 'cloud' ? 'cloud' : 'hybrid_cloud',
+        route,
         latencyMs,
         pCloud: 1,
         fallbackUsed: false,
@@ -1677,10 +1834,10 @@ async function callCloudTranslate(
       translatedText: body.translatedText,
       sourceLang: body.sourceLang || sourceLang,
       targetLang: body.targetLang || targetLang,
-      route: tier === 'cloud' ? 'cloud' : 'hybrid_cloud',
+      route,
       latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : latencyMs,
       pCloud: 1,
-      fallbackUsed: forceFallback || tier === 'hybrid',
+      fallbackUsed: forceFallback || !alwaysCloud,
       protectedEntities: Array.isArray(body.protectedEntities) ? body.protectedEntities : [],
     };
   } catch (err) {
@@ -1690,7 +1847,7 @@ async function callCloudTranslate(
       translatedText: '',
       sourceLang,
       targetLang,
-      route: tier === 'cloud' ? 'cloud' : 'hybrid_cloud',
+      route,
       latencyMs: Math.max(1, Math.round(performance.now() - t0)),
       pCloud: 1,
       fallbackUsed: false,
@@ -1698,7 +1855,7 @@ async function callCloudTranslate(
       error:
         err instanceof Error && err.name === 'AbortError'
           ? '连接服务器超时，请重试'
-          : '无法连接到翻译服务器，请检查网络或切换「仅本机」',
+          : '无法连接到翻译服务器，请检查网络或切换「独立本地」',
     };
   }
 }
@@ -1709,11 +1866,20 @@ export async function translateText(
   tier: TranslationTier,
   neverFallback: boolean,
   threshold = 0.3,
-  opts?: { gatewayUrl?: string; prefs?: TranslatePrefs; sourceLang?: SourceLang; bidirectionalZhEn?: boolean }
+  opts?: {
+    gatewayUrl?: string;
+    prefs?: TranslatePrefs;
+    sourceLang?: SourceLang;
+    bidirectionalZhEn?: boolean;
+    dsPolicy?: DsRoutePolicy;
+    customPolicy?: CustomApiPolicy;
+  }
 ): Promise<TranslateResult> {
   const stored = loadSettings();
   const clean = text.trim();
   const bidirectional = opts?.bidirectionalZhEn ?? stored.bidirectionalZhEn;
+  const dsPolicy: DsRoutePolicy = opts?.dsPolicy ?? stored.dsPolicy ?? 'smart';
+  const customPolicy: CustomApiPolicy = opts?.customPolicy ?? stored.customPolicy ?? 'always';
   const hasZh = /[\u4e00-\u9fff]/.test(clean);
   const hasJaKo = /[\u3040-\u30ff\uac00-\ud7af]/.test(clean);
 
@@ -1748,6 +1914,15 @@ export async function translateText(
 
   const gatewayUrl = normalizeGatewayUrl(opts?.gatewayUrl || stored.gatewayUrl);
   const prefs: TranslatePrefs = opts?.prefs || stored.translatePrefs || DEFAULT_TRANSLATE_PREFS;
+  const translateOptions = {
+    sourceLang: resolvedSource,
+    style: prefs.style,
+    rustSlang: prefs.rustSlang,
+    preserveEntities: prefs.preserveEntities,
+    concise: prefs.concise,
+    temperature: prefs.temperature,
+    customGlossary: prefs.customGlossary,
+  };
 
   if (isTauriRuntime()) {
     return invokeTauri<TranslateResult>('translate_text', {
@@ -1755,18 +1930,92 @@ export async function translateText(
       targetLang: resolvedTarget,
       tier,
       neverFallback,
-      options: {
-        sourceLang: resolvedSource,
-        style: prefs.style,
-        rustSlang: prefs.rustSlang,
-        preserveEntities: prefs.preserveEntities,
-        concise: prefs.concise,
-        temperature: prefs.temperature,
-        customGlossary: prefs.customGlossary,
-      },
+      options: translateOptions,
     });
   }
 
+  // 桌面端统一交由 Rust /api/translate 路由执行三档引擎调度
+  if (isDesktopApp() && !isTauriRuntime()) {
+    const t0 = performance.now();
+    const defaultRoute: TranslateRoute =
+      tier === 'local'
+        ? 'local_v3'
+        : tier === 'custom'
+          ? customPolicy === 'smart'
+            ? 'hybrid_custom'
+            : 'custom'
+          : dsPolicy === 'always'
+            ? 'cloud'
+            : 'hybrid_cloud';
+    try {
+      const res = await fetchWithTimeout(
+        '/api/translate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: clean,
+            sourceLang: resolvedSource,
+            targetLang: resolvedTarget,
+            mode: tier,
+            dsPolicy,
+            customPolicy,
+            bidirectionalZhEn: bidirectional,
+            options: translateOptions,
+          }),
+        },
+        20_000
+      );
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      const body = (await res.json().catch(() => ({}))) as Partial<TranslateResult> & { error?: string };
+      if (!res.ok || !body.ok || !body.translatedText) {
+        return {
+          ok: false,
+          sourceText: body.sourceText || clean,
+          translatedText: '',
+          sourceLang: body.sourceLang || resolvedSource,
+          targetLang: body.targetLang || resolvedTarget,
+          route: body.route || defaultRoute,
+          latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : latencyMs,
+          pCloud: typeof body.pCloud === 'number' ? body.pCloud : 0,
+          fallbackUsed: Boolean(body.fallbackUsed),
+          protectedEntities: Array.isArray(body.protectedEntities) ? body.protectedEntities : [],
+          error: body.error || `翻译请求失败 (${res.status})`,
+        };
+      }
+      return {
+        ok: true,
+        sourceText: body.sourceText || clean,
+        translatedText: body.translatedText,
+        sourceLang: body.sourceLang || resolvedSource,
+        targetLang: body.targetLang || resolvedTarget,
+        route: body.route || defaultRoute,
+        latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : latencyMs,
+        pCloud: typeof body.pCloud === 'number' ? body.pCloud : 0,
+        fallbackUsed: Boolean(body.fallbackUsed),
+        protectedEntities: Array.isArray(body.protectedEntities) ? body.protectedEntities : [],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        sourceText: clean,
+        translatedText: '',
+        sourceLang: resolvedSource,
+        targetLang: resolvedTarget,
+        route: defaultRoute,
+        latencyMs: Math.max(1, Math.round(performance.now() - t0)),
+        pCloud: 0,
+        fallbackUsed: false,
+        protectedEntities: [],
+        error:
+          err instanceof Error && err.name === 'AbortError'
+            ? '翻译请求超时，请重试'
+            : '桌面端翻译服务未响应，请重试',
+      };
+    }
+  }
+
+  /* ---- 以下仅用于纯浏览器预览模式兜底模拟 ---- */
   const key = clean.toLowerCase();
   if (L0_MAP[key] || /^[A-Z]\d{1,2}$/i.test(clean) || /^\d{4}$/.test(clean)) {
     await delay(16);
@@ -1785,7 +2034,51 @@ export async function translateText(
     };
   }
 
-  if (tier === 'cloud' && !prefs.cloudEnabled) {
+  const matched = SAMPLE_TRANSLATIONS.find((s) => s.match.test(clean));
+  const hasCyrillic = /[\u0400-\u04FF]/.test(clean);
+  const pCloud = matched ? matched.pCloud : hasCyrillic ? 0.46 : clean.length > 48 ? 0.36 : 0.17;
+  const isJaKo = resolvedTarget === 'ja' || resolvedTarget === 'ko' || resolvedSource === 'ja' || resolvedSource === 'ko' || hasJaKo;
+
+  if (tier === 'custom') {
+    if (!previewTranslateCfg.hasCustomApiKey && (customPolicy === 'always' || isJaKo || pCloud >= threshold)) {
+      return {
+        ok: false,
+        sourceText: clean,
+        translatedText: '',
+        sourceLang: resolvedSource,
+        targetLang: resolvedTarget,
+        route: customPolicy === 'smart' ? 'hybrid_custom' : 'custom',
+        latencyMs: 4,
+        pCloud: 1,
+        fallbackUsed: false,
+        protectedEntities: [],
+        error: '尚未配置自定义 API Key，请先在下方「自定义 API 配置」中填写并保存',
+      };
+    }
+    await delay(180);
+    const previewText = matched
+      ? resolvedTarget === 'en'
+        ? matched.en
+        : resolvedTarget === 'ru'
+          ? matched.ru
+          : matched.zh
+      : `[${previewTranslateCfg.customModel || 'custom'}] ${clean}`;
+    return {
+      ok: true,
+      sourceText: clean,
+      translatedText: previewText,
+      sourceLang: resolvedSource,
+      targetLang: resolvedTarget,
+      route: customPolicy === 'smart' && pCloud < threshold ? 'local_v3' : customPolicy === 'smart' ? 'hybrid_custom' : 'custom',
+      latencyMs: 240,
+      pCloud,
+      fallbackUsed: customPolicy === 'smart' && pCloud >= threshold,
+      protectedEntities: prefs.preserveEntities ? extractEntities(clean) : [],
+    };
+  }
+
+  const alwaysCloud = tier === 'hybrid' && dsPolicy === 'always';
+  if (alwaysCloud && !prefs.cloudEnabled) {
     return {
       ok: false,
       sourceText: clean,
@@ -1797,19 +2090,15 @@ export async function translateText(
       pCloud: 1,
       fallbackUsed: false,
       protectedEntities: [],
-      error: '服务器云端翻译已关闭，请在下方「服务器翻译控制」中开启',
+      error: 'DS API 翻译已关闭，请在下方「DS API 优化控制」中开启',
     };
   }
 
-  const matched = SAMPLE_TRANSLATIONS.find((s) => s.match.test(clean));
-  const hasCyrillic = /[\u0400-\u04FF]/.test(clean);
-  const pCloud = matched ? matched.pCloud : hasCyrillic ? 0.46 : clean.length > 48 ? 0.36 : 0.17;
   const canCloud = !neverFallback && prefs.cloudEnabled;
-  const isJaKo = resolvedTarget === 'ja' || resolvedTarget === 'ko' || resolvedSource === 'ja' || resolvedSource === 'ko' || hasJaKo;
-  const shouldCloud = tier === 'cloud' || (tier === 'hybrid' && canCloud && (isJaKo || pCloud >= threshold));
+  const shouldCloud = alwaysCloud || (tier === 'hybrid' && canCloud && (isJaKo || pCloud >= threshold));
 
   if (shouldCloud) {
-    return callCloudTranslate(clean, resolvedSource, resolvedTarget, tier, gatewayUrl, prefs);
+    return callCloudTranslate(clean, resolvedSource, resolvedTarget, alwaysCloud, gatewayUrl, prefs);
   }
 
   const t0 = performance.now();
@@ -1823,15 +2112,7 @@ export async function translateText(
           text: clean,
           sourceLang: resolvedSource,
           targetLang: resolvedTarget,
-          options: {
-            sourceLang: resolvedSource,
-            style: prefs.style,
-            rustSlang: prefs.rustSlang,
-            preserveEntities: prefs.preserveEntities,
-            concise: prefs.concise,
-            temperature: prefs.temperature,
-            customGlossary: prefs.customGlossary,
-          },
+          options: translateOptions,
         }),
       },
       12_500
@@ -1841,7 +2122,7 @@ export async function translateText(
     if (!res.ok || !body.ok || !body.translatedText) {
       const notRunning = res.status === 503 || body.error === 'local_engine_not_running';
       if (tier === 'hybrid' && canCloud && notRunning) {
-        return callCloudTranslate(clean, resolvedSource, resolvedTarget, tier, gatewayUrl, prefs, true);
+        return callCloudTranslate(clean, resolvedSource, resolvedTarget, false, gatewayUrl, prefs, true);
       }
       const msg = notRunning
         ? '本机翻译模型尚未部署或未启动，请先点击下方「一键部署本机模型」或「开启」'
@@ -1881,7 +2162,7 @@ export async function translateText(
     };
   } catch {
     if (tier === 'hybrid' && canCloud) {
-      return callCloudTranslate(clean, resolvedSource, resolvedTarget, tier, gatewayUrl, prefs, true);
+      return callCloudTranslate(clean, resolvedSource, resolvedTarget, false, gatewayUrl, prefs, true);
     }
     return {
       ok: false,

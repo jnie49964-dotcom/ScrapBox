@@ -1,6 +1,9 @@
-use crate::local_engine::{detect_source_lang, resolve_default_data_dir, LocalEngineManager, TranslateOptions};
+use crate::local_engine::{
+    detect_source_lang, resolve_default_data_dir, translation_looks_untranslated, TranslateOptions,
+};
 use crate::rustplus::{grid_ref, RustMemberItem, RustPlusManager, RustPlusState};
 use crate::rustplus_proto::AppMarker;
+use crate::translator::{is_skippable_noise, TranslatorService, UnifiedTranslateRequest};
 use crate::MutexExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -964,6 +967,7 @@ struct BotRuntimeState {
     config: BotConfig,
     logs: VecDeque<BotLogEntry>,
     recent_outbound: VecDeque<(String, u64)>,
+    recent_chat: VecDeque<String>,
     cooldowns: HashMap<String, u64>,
     initialized_markers: bool,
     prev_markers: HashMap<u32, MarkerBaseline>,
@@ -973,6 +977,9 @@ struct BotRuntimeState {
     self_steam_id: u64,
     connected_at_sec: u64,
     log_seq: u64,
+    session_not_found: bool,
+    clan_unavailable: bool,
+    not_found_logged: bool,
 }
 
 #[derive(Clone)]
@@ -980,21 +987,21 @@ pub struct RustPlusBot {
     data_dir: PathBuf,
     config_file: PathBuf,
     rustplus: RustPlusManager,
-    engine: LocalEngineManager,
+    translator: TranslatorService,
     inner: Arc<Mutex<BotRuntimeState>>,
     translate_sem: Arc<tokio::sync::Semaphore>,
     send_gate: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl RustPlusBot {
-    pub fn new(rustplus: RustPlusManager, engine: LocalEngineManager) -> Self {
-        Self::with_data_dir(resolve_default_data_dir(), rustplus, engine)
+    pub fn new(rustplus: RustPlusManager, translator: TranslatorService) -> Self {
+        Self::with_data_dir(resolve_default_data_dir(), rustplus, translator)
     }
 
     pub fn with_data_dir(
         data_dir: PathBuf,
         rustplus: RustPlusManager,
-        engine: LocalEngineManager,
+        translator: TranslatorService,
     ) -> Self {
         let config_file = data_dir.join("rustplus-bot.json");
         let loaded = fs::read_to_string(&config_file)
@@ -1007,11 +1014,12 @@ impl RustPlusBot {
             data_dir,
             config_file,
             rustplus,
-            engine,
+            translator,
             inner: Arc::new(Mutex::new(BotRuntimeState {
                 config: loaded,
                 logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
                 recent_outbound: VecDeque::new(),
+                recent_chat: VecDeque::with_capacity(4),
                 cooldowns: HashMap::new(),
                 initialized_markers: false,
                 prev_markers: HashMap::new(),
@@ -1021,6 +1029,9 @@ impl RustPlusBot {
                 self_steam_id: 0,
                 connected_at_sec: 0,
                 log_seq: 1,
+                session_not_found: false,
+                clan_unavailable: false,
+                not_found_logged: false,
             })),
             translate_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             send_gate: Arc::new(tokio::sync::Mutex::new(None)),
@@ -1134,6 +1145,44 @@ impl RustPlusBot {
             .push_back((text.trim().to_string(), now));
     }
 
+    fn handle_send_error_locked(
+        st: &mut BotRuntimeState,
+        channel: &str,
+        formatted: &str,
+        err: &str,
+        sender_label: &str,
+    ) {
+        let err_low = err.to_ascii_lowercase();
+        if err_low.contains("not_found") || err.contains("服务器不存在") {
+            st.session_not_found = true;
+            if !st.not_found_logged {
+                st.not_found_logged = true;
+                Self::push_log_locked(
+                    st,
+                    "error",
+                    channel,
+                    sender_label,
+                    &format!("当前 Rust+ 会话已失效(not_found)，已暂停自动播报: {err}"),
+                );
+            }
+            return;
+        }
+        if channel == "clan" && (err_low.contains("no_clan") || err.contains("未加入战队")) {
+            st.clan_unavailable = true;
+        }
+        Self::push_log_locked(
+            st,
+            "error",
+            channel,
+            sender_label,
+            &format!("发送失败 ({formatted}): {err}"),
+        );
+    }
+
+    fn should_skip_auto_alert_locked(st: &BotRuntimeState, channel: &str) -> bool {
+        st.session_not_found || (channel == "clan" && st.clan_unavailable)
+    }
+
     async fn send_bot_text(&self, channel: &str, body: &str, direction: &str, sender_label: &str) -> Result<String, String> {
         let formatted = {
             let mut st = self.inner.lock_unpoison();
@@ -1163,13 +1212,7 @@ impl RustPlusBot {
             }
             Err(err) => {
                 let mut st = self.inner.lock_unpoison();
-                Self::push_log_locked(
-                    &mut st,
-                    "error",
-                    channel,
-                    sender_label,
-                    &format!("发送失败 ({formatted}): {err}"),
-                );
+                Self::handle_send_error_locked(&mut st, channel, &formatted, &err, sender_label);
                 Err(err)
             }
         }
@@ -1238,6 +1281,10 @@ impl RustPlusBot {
                 st.prev_members.clear();
                 st.live_vending.clear();
                 st.cooldowns.clear();
+                st.recent_chat.clear();
+                st.session_not_found = false;
+                st.clan_unavailable = false;
+                st.not_found_logged = false;
                 let label = if server_name.trim().is_empty() {
                     "已连接服务器，正在等待首帧状态基线…".to_string()
                 } else {
@@ -1253,6 +1300,10 @@ impl RustPlusBot {
                 st.initialized_team = false;
                 st.prev_members.clear();
                 st.live_vending.clear();
+                st.recent_chat.clear();
+                st.session_not_found = false;
+                st.clan_unavailable = false;
+                st.not_found_logged = false;
                 Self::push_log_locked(&mut st, "info", "system", "系统", "Rust+ 连接已断开，播报待机中");
             }
             BotSignal::OutboundSent { channel, text } => {
@@ -1271,6 +1322,9 @@ impl RustPlusBot {
             BotSignal::SnapshotUpdated { state, markers } => {
                 let (channel, mut alerts) = {
                     let mut st = self.inner.lock_unpoison();
+                    if state.clan_name.is_some() {
+                        st.clan_unavailable = false;
+                    }
                     let now = now_ms();
                     let mut out = if let Some(mk) = markers.as_deref() {
                         diff_marker_events(&mut st, &state, mk, now)
@@ -1304,6 +1358,12 @@ impl RustPlusBot {
             return;
         }
         for (idx, body) in alerts.into_iter().enumerate() {
+            {
+                let st = self.inner.lock_unpoison();
+                if Self::should_skip_auto_alert_locked(&st, channel) {
+                    return;
+                }
+            }
             if idx > 0 {
                 tokio::time::sleep(Duration::from_millis(450)).await;
             }
@@ -1326,7 +1386,7 @@ impl RustPlusBot {
             return;
         }
 
-        let (cfg, is_self, live_vending, afk_names) = {
+        let (cfg, is_self, live_vending, afk_names, recent_snapshot) = {
             let mut st = self.inner.lock_unpoison();
             // 忽略接入服务器 15 秒以前的历史回放，同时容忍几分钟内的本地/游戏服时钟偏差
             if msg_time_sec > 0 && st.connected_at_sec > 0 && msg_time_sec + 15 < st.connected_at_sec {
@@ -1342,11 +1402,13 @@ impl RustPlusBot {
             };
             Self::push_log_locked(&mut st, "in", channel, display_sender, clean);
             let is_self = st.self_steam_id > 0 && steam_id == st.self_steam_id;
+            let recent_snapshot: Vec<String> = st.recent_chat.iter().cloned().collect();
             (
                 st.config.clone(),
                 is_self,
                 st.live_vending.clone(),
                 collect_afk_names(&st.prev_members),
+                recent_snapshot,
             )
         };
 
@@ -1389,11 +1451,20 @@ impl RustPlusBot {
             return;
         }
 
+        // 正常非指令聊天记录进最近聊天上下文缓冲（最多 4 条），避免把纯噪声写入上下文
+        if !is_skippable_noise(clean, false) {
+            let mut st = self.inner.lock_unpoison();
+            if st.recent_chat.len() >= 4 {
+                st.recent_chat.pop_front();
+            }
+            st.recent_chat.push_back(clean.chars().take(100).collect());
+        }
+
         if cfg.chat_translate.enabled {
             if cfg.chat_translate.ignore_self && is_self {
                 return;
             }
-            if clean.chars().count() < 2 || looks_like_grid_or_number(clean) {
+            if clean.chars().count() < 2 || is_skippable_noise(clean, true) {
                 return;
             }
             let Some((target, source_opt)) =
@@ -1401,12 +1472,29 @@ impl RustPlusBot {
             else {
                 return;
             };
+            let tr_cfg = self.translator.get_config();
+            let members = self.rustplus.get_state().members;
+            let safe_players = extract_safe_protected_players(&members, clean);
+            let ctx_len = recent_snapshot.len();
+            let recent_ctx = recent_snapshot[ctx_len.saturating_sub(2)..].to_vec();
             let opts = TranslateOptions {
-                source_lang: source_opt,
-                concise: Some(true),
-                preserve_entities: Some(true),
-                rust_slang: Some(true),
-                ..Default::default()
+                source_lang: source_opt.clone(),
+                style: Some(tr_cfg.prefs.style),
+                concise: Some(tr_cfg.prefs.concise),
+                preserve_entities: Some(tr_cfg.prefs.preserve_entities),
+                rust_slang: Some(tr_cfg.prefs.rust_slang),
+                temperature: Some(tr_cfg.prefs.temperature),
+                custom_glossary: Some(tr_cfg.prefs.custom_glossary),
+                protected_players: if safe_players.is_empty() {
+                    None
+                } else {
+                    Some(safe_players)
+                },
+                context: if recent_ctx.is_empty() {
+                    None
+                } else {
+                    Some(recent_ctx)
+                },
             };
             let who = if sender_name.trim().is_empty() {
                 "队友".to_string()
@@ -1430,11 +1518,23 @@ impl RustPlusBot {
                 let Ok(_permit) = bot.translate_sem.clone().acquire_owned().await else {
                     return;
                 };
-                if let Ok(res) = bot
-                    .engine
-                    .translate_local(&clean_owned, &target, &opts)
-                    .await
-                {
+                let res = bot
+                    .translator
+                    .translate(UnifiedTranslateRequest {
+                        text: clean_owned.clone(),
+                        source_lang: source_opt,
+                        target_lang: target.clone(),
+                        mode: None,
+                        ds_policy: None,
+                        custom_policy: None,
+                        bidirectional_zh_en: Some(false),
+                        options: Some(opts),
+                    })
+                    .await;
+                if res.ok {
+                    if translation_looks_untranslated(&clean_owned, &res.translated_text, &target) {
+                        return;
+                    }
                     let body = format!("[译/{who}] {}", res.translated_text);
                     let _ = bot.send_bot_text(&out_ch, &body, "out", "自动翻译").await;
                 }
@@ -1466,18 +1566,41 @@ impl RustPlusBot {
             }
         }
         let target = resolve_inline_translate_target(text, explicit_target, default_target);
+        let tr_cfg = self.translator.get_config();
+        let members = self.rustplus.get_state().members;
+        let safe_players = extract_safe_protected_players(&members, text);
         let opts = TranslateOptions {
-            concise: Some(true),
-            preserve_entities: Some(true),
-            rust_slang: Some(true),
-            ..Default::default()
+            source_lang: Some("auto".to_string()),
+            style: Some(tr_cfg.prefs.style),
+            concise: Some(tr_cfg.prefs.concise),
+            preserve_entities: Some(tr_cfg.prefs.preserve_entities),
+            rust_slang: Some(tr_cfg.prefs.rust_slang),
+            temperature: Some(tr_cfg.prefs.temperature),
+            custom_glossary: Some(tr_cfg.prefs.custom_glossary),
+            protected_players: if safe_players.is_empty() {
+                None
+            } else {
+                Some(safe_players)
+            },
+            context: None,
         };
-        match self.engine.translate_local(text, &target, &opts).await {
-            Ok(res) => format!("译: {}", res.translated_text),
-            Err((_, "local_engine_not_running")) => {
-                "本机翻译引擎未启动，请先在 ScrapBox 底部点击「开启」".to_string()
-            }
-            Err((_, code)) => format!("翻译暂不可用 ({code})"),
+        let res = self
+            .translator
+            .translate(UnifiedTranslateRequest {
+                text: text.to_string(),
+                source_lang: Some("auto".to_string()),
+                target_lang: target,
+                mode: None,
+                ds_policy: None,
+                custom_policy: None,
+                bidirectional_zh_en: Some(false),
+                options: Some(opts),
+            })
+            .await;
+        if res.ok {
+            format!("译: {}", res.translated_text)
+        } else {
+            res.error.unwrap_or_else(|| "翻译暂不可用".to_string())
         }
     }
 }
@@ -1538,15 +1661,209 @@ fn resolve_inline_translate_target(
     }
 }
 
-fn looks_like_grid_or_number(text: &str) -> bool {
-    let t = text.trim();
-    if t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ':') {
+/// 从成员名中剥离战队标签与特殊前缀，提取呼号候选词（完全动态、零硬编码）
+fn extract_callsigns_from_member_name(raw_name: &str) -> Vec<String> {
+    let mut s = raw_name.trim().to_string();
+    loop {
+        let trimmed = s.trim_start();
+        let close = match trimmed.chars().next() {
+            Some('[') => ']',
+            Some('(') => ')',
+            Some('<') => '>',
+            Some('{') => '}',
+            Some('【') => '】',
+            _ => break,
+        };
+        if let Some(idx) = trimmed.find(close) {
+            let rest = trimmed[idx + close.len_utf8()..].trim_start();
+            if !rest.is_empty() {
+                s = rest.to_string();
+                continue;
+            }
+        }
+        break;
+    }
+
+    if let Some((_, right)) = s.rsplit_once('|') {
+        let r = right.trim();
+        if !r.is_empty() {
+            s = r.to_string();
+        }
+    }
+
+    let cleaned = s
+        .trim_matches(|c: char| !c.is_alphanumeric() && !('\u{4e00}'..='\u{9fff}').contains(&c))
+        .trim();
+    if cleaned.chars().count() < 2 {
+        return Vec::new();
+    }
+
+    let mut out = vec![cleaned.to_string()];
+    let parts: Vec<&str> = cleaned
+        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-' | '.'))
+        .map(str::trim)
+        .filter(|p| p.chars().count() >= 2)
+        .collect();
+    if parts.len() > 1 {
+        for (idx, part) in parts.iter().enumerate() {
+            let looks_like_tag = idx == 0
+                && (2..=4).contains(&part.len())
+                && part.bytes().all(|b| b.is_ascii_uppercase());
+            if !looks_like_tag && !out.iter().any(|x| x.eq_ignore_ascii_case(part)) {
+                out.push((*part).to_string());
+            }
+        }
+    }
+    out
+}
+
+fn is_ambiguous_item_word(word_lower: &str) -> bool {
+    matches!(
+        word_lower,
+        "rocket"
+            | "rockets"
+            | "wood"
+            | "stone"
+            | "stones"
+            | "sulfur"
+            | "metal"
+            | "bag"
+            | "bags"
+            | "bed"
+            | "beds"
+            | "oil"
+            | "dome"
+            | "mini"
+            | "heli"
+            | "tc"
+            | "fob"
+            | "wall"
+            | "walls"
+            | "door"
+            | "doors"
+            | "ammo"
+            | "gun"
+            | "ak"
+            | "c4"
+    )
+}
+
+fn is_item_context_prev_word(prev_lower: &str) -> bool {
+    if prev_lower.bytes().all(|b| b.is_ascii_digit()) {
         return true;
     }
-    let bytes = t.as_bytes();
-    matches!(bytes.len(), 2 | 3)
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1..].iter().all(|b| b.is_ascii_digit())
+    matches!(
+        prev_lower,
+        "wait"
+            | "waiting"
+            | "need"
+            | "needs"
+            | "bring"
+            | "no"
+            | "shoot"
+            | "shooting"
+            | "have"
+            | "has"
+            | "got"
+            | "give"
+            | "use"
+            | "using"
+            | "take"
+            | "taking"
+            | "get"
+            | "drop"
+            | "farm"
+            | "farming"
+            | "craft"
+            | "crafting"
+            | "buy"
+            | "sell"
+            | "with"
+            | "without"
+            | "more"
+            | "less"
+            | "any"
+            | "some"
+            | "few"
+            | "many"
+            | "much"
+            | "of"
+            | "on"
+            | "at"
+            | "for"
+            | "out"
+            | "low"
+            | "full"
+            | "hv"
+            | "incen"
+            | "incendiary"
+    )
+}
+
+/// 从实时队友列表提取在当前句子中真实指代队友的安全呼号，避免与 Rust 常见物品词撞名导致误保
+pub fn extract_safe_protected_players(members: &[RustMemberItem], clean_text: &str) -> Vec<String> {
+    let text_trim = clean_text.trim();
+    if text_trim.is_empty() || members.is_empty() {
+        return Vec::new();
+    }
+    let text_lower = text_trim.to_lowercase();
+    let tokens: Vec<(&str, String)> = text_trim
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| (t, t.to_ascii_lowercase()))
+        .collect();
+
+    let mut out: Vec<String> = Vec::new();
+    for m in members {
+        for candidate in extract_callsigns_from_member_name(&m.name) {
+            let cand_low = candidate.to_lowercase();
+            if cand_low.chars().count() < 2 {
+                continue;
+            }
+
+            if !candidate.is_ascii() {
+                if text_lower.contains(&cand_low)
+                    && !out.iter().any(|x| x.eq_ignore_ascii_case(&candidate))
+                {
+                    out.push(candidate);
+                    if out.len() >= 6 {
+                        return out;
+                    }
+                }
+                continue;
+            }
+
+            let plural_low = format!("{cand_low}s");
+            let mut matched_safe = false;
+            let is_ambiguous = is_ambiguous_item_word(&cand_low);
+
+            for (idx, (raw_tok, tok_low)) in tokens.iter().enumerate() {
+                let exact_hit = tok_low == &cand_low;
+                let plural_hit = is_ambiguous && tok_low == &plural_low;
+                if !exact_hit && !plural_hit {
+                    continue;
+                }
+                if !is_ambiguous {
+                    matched_safe = true;
+                    break;
+                }
+                let is_lower_plural = plural_hit && *raw_tok == tok_low.as_str();
+                let after_item_ctx = idx > 0 && is_item_context_prev_word(&tokens[idx - 1].1);
+                if !is_lower_plural && !after_item_ctx {
+                    matched_safe = true;
+                    break;
+                }
+            }
+
+            if matched_safe && !out.iter().any(|x| x.eq_ignore_ascii_case(&candidate)) {
+                out.push(candidate);
+                if out.len() >= 6 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_outbound_echo(st: &mut BotRuntimeState, clean: &str, now: u64) -> bool {
@@ -1852,14 +2169,8 @@ pub fn format_help_summary(cfg: &BotConfig) -> String {
     if cfg.commands.time_enabled {
         parts.push(format!("{p}{}时间", cfg.commands.time_alias));
     }
-    if cfg.commands.events_enabled {
-        parts.push(format!("{p}{}刷新", cfg.commands.events_alias));
-    }
     if cfg.commands.team_enabled {
         parts.push(format!("{p}{}队友", cfg.commands.team_alias));
-    }
-    if cfg.commands.shop_enabled {
-        parts.push(format!("{p}{}搜货", cfg.commands.shop_alias));
     }
     if cfg.commands.translate_enabled {
         parts.push(format!("{p}{}翻译", cfg.commands.translate_alias));
@@ -2229,6 +2540,7 @@ mod tests {
             config: cfg,
             logs: VecDeque::new(),
             recent_outbound: VecDeque::new(),
+            recent_chat: VecDeque::with_capacity(4),
             cooldowns: HashMap::new(),
             initialized_markers: false,
             prev_markers: HashMap::new(),
@@ -2238,6 +2550,9 @@ mod tests {
             self_steam_id: 76561198011111111,
             connected_at_sec: 0,
             log_seq: 1,
+            session_not_found: false,
+            clan_unavailable: false,
+            not_found_logged: false,
         }
     }
 
@@ -2479,5 +2794,82 @@ mod tests {
         assert_eq!(resolve_inline_translate_target("need hqm", None, "en"), "zh-CN");
         assert_eq!(resolve_inline_translate_target("need hqm", None, "ru"), "ru");
         assert_eq!(resolve_inline_translate_target("需要高金", Some("ru"), "en"), "ru");
+    }
+
+    #[test]
+    fn test_extract_safe_protected_players_avoids_item_collisions() {
+        let mk_member = |name: &str| RustMemberItem {
+            steam_id: "76561198000000001".to_string(),
+            name: name.to_string(),
+            grid: "M14".to_string(),
+            x: 1000,
+            y: 1000,
+            is_alive: true,
+            is_online: true,
+            is_leader: false,
+            hp: 100,
+            spawn_time: None,
+            death_time: None,
+        };
+        let members = vec![
+            mk_member("[TAG] Rocket"),
+            mk_member("Alpha"),
+            mk_member("CLN | Bravo"),
+        ];
+
+        // "wait rocket" 中 rocket 处于物品语境，不应保护；"need 4 rockets" 同理
+        assert!(extract_safe_protected_players(&members, "wait rocket").is_empty());
+        assert!(extract_safe_protected_players(&members, "need 4 rockets").is_empty());
+
+        // "Rocket come M14" / "Alpha and Bravo push oil" 应正常保护呼号
+        assert_eq!(
+            extract_safe_protected_players(&members, "Rocket come M14"),
+            vec!["Rocket".to_string()]
+        );
+        assert_eq!(
+            extract_safe_protected_players(&members, "Alpha and Bravo push oil"),
+            vec!["Alpha".to_string(), "Bravo".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_circuit_breakers_for_not_found_and_no_clan() {
+        let mut st = make_runtime(BotConfig::default());
+        assert!(!RustPlusBot::should_skip_auto_alert_locked(&st, "team"));
+        assert!(!RustPlusBot::should_skip_auto_alert_locked(&st, "clan"));
+
+        // 战队频道报 no_clan 后仅熔断 clan 自动播报，不影响 team
+        RustPlusBot::handle_send_error_locked(
+            &mut st,
+            "clan",
+            "[SBX] test",
+            "当前账号未加入战队或该服务器未开启战队聊天",
+            "自动播报",
+        );
+        assert!(st.clan_unavailable);
+        assert!(RustPlusBot::should_skip_auto_alert_locked(&st, "clan"));
+        assert!(!RustPlusBot::should_skip_auto_alert_locked(&st, "team"));
+
+        // not_found 触发全局会话熔断，且多次调用仅记录 1 条日志不刷屏
+        RustPlusBot::handle_send_error_locked(
+            &mut st,
+            "team",
+            "[SBX] test",
+            "发送到队伍失败: not_found",
+            "自动播报",
+        );
+        assert!(st.session_not_found);
+        assert!(st.not_found_logged);
+        assert!(RustPlusBot::should_skip_auto_alert_locked(&st, "team"));
+        let log_count_after_first = st.logs.len();
+
+        RustPlusBot::handle_send_error_locked(
+            &mut st,
+            "team",
+            "[SBX] test2",
+            "服务器不存在",
+            "自动播报",
+        );
+        assert_eq!(st.logs.len(), log_count_after_first);
     }
 }

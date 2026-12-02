@@ -1,5 +1,7 @@
 import type {
   CloseAction,
+  CustomApiPolicy,
+  DsRoutePolicy,
   GlossaryEntry,
   SendChannel,
   Settings,
@@ -7,6 +9,7 @@ import type {
   TargetLang,
   TranslatePrefs,
   TranslateStyle,
+  TranslationTier,
   UiLangPref,
 } from './types';
 
@@ -15,6 +18,9 @@ const ENV_GATEWAY_URL = (import.meta as unknown as { env?: Record<string, string
   ?.VITE_DEFAULT_GATEWAY_URL?.trim();
 export const DEFAULT_GATEWAY_URL = ENV_GATEWAY_URL || 'https://api.scrapbox.example.com';
 
+const VALID_TIERS: TranslationTier[] = ['local', 'hybrid', 'custom'];
+const VALID_DS_POLICIES: DsRoutePolicy[] = ['smart', 'always'];
+const VALID_CUSTOM_POLICIES: CustomApiPolicy[] = ['always', 'smart'];
 const VALID_STYLES: TranslateStyle[] = ['tactical', 'casual', 'literal', 'polite'];
 const VALID_TARGETS: TargetLang[] = ['zh-CN', 'en', 'ru', 'ja', 'ko'];
 const VALID_SOURCES: SourceLang[] = ['auto', ...VALID_TARGETS];
@@ -35,6 +41,8 @@ export const DEFAULT_TRANSLATE_PREFS: TranslatePrefs = {
 
 export const DEFAULT_SETTINGS: Settings = {
   tier: 'hybrid',
+  dsPolicy: 'smart',
+  customPolicy: 'always',
   neverFallback: false,
   bidirectionalZhEn: true,
   sourceLang: 'auto',
@@ -81,17 +89,40 @@ function normalizePrefs(raw?: Partial<TranslatePrefs>): TranslatePrefs {
   };
 }
 
+export function hasSavedSettings(): boolean {
+  try {
+    return Boolean(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS, translatePrefs: { ...DEFAULT_TRANSLATE_PREFS } };
-    const parsed = JSON.parse(raw) as Partial<Settings>;
+    const parsed = JSON.parse(raw) as Omit<Partial<Settings>, 'tier'> & { tier?: string };
     const rawUrl = typeof parsed.gatewayUrl === 'string' ? parsed.gatewayUrl.trim().replace(/\/+$/, '') : '';
     const gatewayUrl = !rawUrl || rawUrl === 'http://127.0.0.1:8799' ? DEFAULT_GATEWAY_URL : rawUrl;
+    // 兼容旧版 'cloud' 档位：自动迁移为 DS API 优化 + 全程官方 DS API 策略
+    const migratedFromCloud = parsed.tier === 'cloud';
+    const tier: TranslationTier = migratedFromCloud
+      ? 'hybrid'
+      : VALID_TIERS.includes(parsed.tier as TranslationTier)
+        ? (parsed.tier as TranslationTier)
+        : DEFAULT_SETTINGS.tier;
+    const dsPolicy: DsRoutePolicy = migratedFromCloud
+      ? 'always'
+      : VALID_DS_POLICIES.includes(parsed.dsPolicy as DsRoutePolicy)
+        ? (parsed.dsPolicy as DsRoutePolicy)
+        : DEFAULT_SETTINGS.dsPolicy;
+    const customPolicy: CustomApiPolicy = VALID_CUSTOM_POLICIES.includes(parsed.customPolicy as CustomApiPolicy)
+      ? (parsed.customPolicy as CustomApiPolicy)
+      : DEFAULT_SETTINGS.customPolicy;
     return {
-      tier: parsed.tier === 'local' || parsed.tier === 'cloud' || parsed.tier === 'hybrid'
-        ? parsed.tier
-        : DEFAULT_SETTINGS.tier,
+      tier,
+      dsPolicy,
+      customPolicy,
       neverFallback: Boolean(parsed.neverFallback),
       bidirectionalZhEn:
         parsed.bidirectionalZhEn !== undefined

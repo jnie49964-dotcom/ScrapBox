@@ -252,7 +252,7 @@ pub fn select_llama_release_asset(
     None
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlossaryEntry {
     pub src: Option<String>,
@@ -269,6 +269,10 @@ pub struct TranslateOptions {
     pub concise: Option<bool>,
     pub temperature: Option<f64>,
     pub custom_glossary: Option<Vec<GlossaryEntry>>,
+    #[serde(default)]
+    pub protected_players: Option<Vec<String>>,
+    #[serde(default)]
+    pub context: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -302,11 +306,108 @@ struct ManifestModel {
 fn lang_label(code: &str) -> &str {
     match code {
         "zh-CN" | "zh" => "Simplified Chinese",
-        "en" => "concise, natural English gamer callouts",
-        "ru" => "natural Russian gamer callouts",
-        "ja" => "natural Japanese gamer callouts",
-        "ko" => "natural Korean gamer callouts",
+        "en" => "English",
+        "ru" => "Russian",
+        "ja" => "Japanese",
+        "ko" => "Korean",
         other => other,
+    }
+}
+
+/// 清洗 1.8B 小模型偶发输出的 `Text:` / `Translation:` / `译:` 等噪声标签与外层引号
+pub fn sanitize_local_translation(raw: &str) -> String {
+    let mut s = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string();
+
+    loop {
+        let before = s.clone();
+        s = s
+            .trim()
+            .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '「' | '『' | '」' | '』'))
+            .trim()
+            .to_string();
+        let lower = s.to_ascii_lowercase();
+        const PREFIXES: &[&str] = &[
+            "target:",
+            "target：",
+            "source:",
+            "source：",
+            "text:",
+            "text：",
+            "translation:",
+            "translation：",
+            "translated:",
+            "translated：",
+            "output:",
+            "output：",
+            "result:",
+            "result：",
+            "english:",
+            "english：",
+            "chinese:",
+            "chinese：",
+            "译文:",
+            "译文：",
+            "翻译:",
+            "翻译：",
+            "译:",
+            "译：",
+        ];
+        for p in PREFIXES {
+            if lower.starts_with(p) {
+                s = s[p.len()..].trim().to_string();
+                break;
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+/// 检测本机小模型是否出现“原样复读 / 中翻中 / 未翻译”异常
+pub fn translation_looks_untranslated(source: &str, translated: &str, target_lang: &str) -> bool {
+    let src = source.trim();
+    let dst = translated.trim();
+    if dst.is_empty() {
+        return true;
+    }
+    let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let has_cyrillic = |s: &str| s.chars().any(|c| ('\u{0400}'..='\u{04ff}').contains(&c));
+    let has_ascii_alpha = |s: &str| s.chars().any(|c| c.is_ascii_alphabetic());
+
+    match target_lang {
+        "en" => {
+            // 原文含中文而译文仍残留中文，说明模型未完成英译（如把中文复读回来）
+            if has_cjk(src) && has_cjk(dst) {
+                return true;
+            }
+            if has_cyrillic(src) && has_cyrillic(dst) {
+                return true;
+            }
+            false
+        }
+        "zh-CN" | "zh" => {
+            // 原文是外语（无中文）而译文完全没有中文（原样复读，或整句多词外语未被翻译）
+            if !has_cjk(src) && !has_cjk(dst) && (has_ascii_alpha(src) || has_cyrillic(src)) {
+                return dst.eq_ignore_ascii_case(src)
+                    || has_cyrillic(dst)
+                    || dst.split_whitespace().count() >= 2;
+            }
+            false
+        }
+        "ru" => {
+            if !has_cyrillic(src) && !has_cyrillic(dst) && (has_cjk(src) || has_ascii_alpha(src)) {
+                return dst.eq_ignore_ascii_case(src);
+            }
+            false
+        }
+        _ => false,
     }
 }
 
@@ -347,7 +448,7 @@ pub fn detect_source_lang(text: &str) -> &'static str {
     }
 }
 
-fn extract_protected_entities(text: &str) -> Vec<String> {
+pub fn extract_protected_entities(text: &str) -> Vec<String> {
     static ENT_RE: OnceLock<Regex> = OnceLock::new();
     let re = ENT_RE.get_or_init(|| Regex::new(r"(?i)\b[A-Z]\d{1,2}\b|\b\d+(?:k|m|x)?\b|https?://\S+").unwrap());
     let mut out = Vec::new();
@@ -363,29 +464,598 @@ fn extract_protected_entities(text: &str) -> Vec<String> {
     out
 }
 
-fn build_local_system_prompt(opts: &TranslateOptions) -> String {
+/// 剥离 HY-MT 占位符或常见微调输出噪声并兼容自定义术语、Prompt v3 与路由器
+pub fn build_chat_system_prompt(
+    target_lang: &str,
+    source_lang: Option<&str>,
+    opts: &TranslateOptions,
+) -> String {
+    build_local_system_prompt(target_lang, source_lang, opts)
+}
+
+#[derive(Debug, Deserialize)]
+struct GlossaryFile {
+    terms: Vec<RawGlossaryTerm>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGlossaryTerm {
+    id: String,
+    #[serde(default)]
+    zh: String,
+    #[serde(default)]
+    en: String,
+    #[serde(default)]
+    ru: String,
+    #[serde(default)]
+    zh_aliases: Vec<String>,
+    #[serde(default)]
+    en_aliases: Vec<String>,
+    #[serde(default)]
+    ru_aliases: Vec<String>,
+}
+
+struct GlossaryTerm {
+    id: String,
+    zh: String,
+    en: String,
+    ru: String,
+}
+
+struct GlossaryIndexEntry {
+    alias: String,
+    alias_lower: String,
+    is_cjk: bool,
+    term_idx: usize,
+}
+
+struct CompiledGlossary {
+    terms: Vec<GlossaryTerm>,
+    zh_entries: Vec<GlossaryIndexEntry>,
+    en_entries: Vec<GlossaryIndexEntry>,
+    ru_entries: Vec<GlossaryIndexEntry>,
+}
+
+fn compiled_glossary() -> &'static CompiledGlossary {
+    static GLOSSARY: OnceLock<CompiledGlossary> = OnceLock::new();
+    GLOSSARY.get_or_init(|| {
+        let raw_json = include_str!("../data/rust_glossary.json");
+        let parsed: GlossaryFile =
+            serde_json::from_str(raw_json).unwrap_or(GlossaryFile { terms: Vec::new() });
+        let mut terms = Vec::with_capacity(parsed.terms.len());
+        let mut zh_entries = Vec::new();
+        let mut en_entries = Vec::new();
+        let mut ru_entries = Vec::new();
+
+        for item in parsed.terms {
+            let term_idx = terms.len();
+            let zh = item.zh.trim().to_string();
+            let en = item.en.trim().to_string();
+            let ru = item.ru.trim().to_string();
+
+            let push_aliases =
+                |canon: &str, aliases: &[String], out: &mut Vec<GlossaryIndexEntry>, is_zh: bool| {
+                    let mut seen = Vec::new();
+                    for raw in std::iter::once(canon).chain(aliases.iter().map(|s| s.as_str())) {
+                        let a = raw.trim();
+                        if a.is_empty() {
+                            continue;
+                        }
+                        if a.chars().count() < 2 {
+                            continue;
+                        }
+                        let lower = a.to_lowercase();
+                        if seen.contains(&lower) {
+                            continue;
+                        }
+                        seen.push(lower.clone());
+                        out.push(GlossaryIndexEntry {
+                            alias: a.to_string(),
+                            alias_lower: lower,
+                            is_cjk: is_zh,
+                            term_idx,
+                        });
+                    }
+                };
+
+            push_aliases(&zh, &item.zh_aliases, &mut zh_entries, true);
+            push_aliases(&en, &item.en_aliases, &mut en_entries, false);
+            push_aliases(&ru, &item.ru_aliases, &mut ru_entries, false);
+
+            terms.push(GlossaryTerm {
+                id: item.id,
+                zh,
+                en,
+                ru,
+            });
+        }
+
+        let sort_desc = |v: &mut Vec<GlossaryIndexEntry>| {
+            v.sort_by_key(|a| std::cmp::Reverse(a.alias.chars().count()));
+        };
+        sort_desc(&mut zh_entries);
+        sort_desc(&mut en_entries);
+        sort_desc(&mut ru_entries);
+
+        CompiledGlossary {
+            terms,
+            zh_entries,
+            en_entries,
+            ru_entries,
+        }
+    })
+}
+
+fn normalize_short_lang(lang: &str) -> &'static str {
+    match lang.trim() {
+        "zh" | "zh-CN" | "ZH" => "zh",
+        "en" | "EN" => "en",
+        "ru" | "RU" => "ru",
+        "ja" | "JA" => "ja",
+        "ko" | "KO" => "ko",
+        _ => "auto",
+    }
+}
+
+fn is_word_char_for_match(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ('\u{0400}'..='\u{04ff}').contains(&ch)
+}
+
+fn find_non_cjk_span(haystack_lower: &str, needle_lower: &str) -> Option<(usize, usize)> {
+    let mut offset = 0usize;
+    while let Some(pos) = haystack_lower[offset..].find(needle_lower) {
+        let start = offset + pos;
+        let end = start + needle_lower.len();
+        let prev_ok = haystack_lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_word_char_for_match(c));
+        let next_ok = haystack_lower[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_word_char_for_match(c));
+        if prev_ok && next_ok {
+            return Some((start, end));
+        }
+        let step = haystack_lower[start..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        offset = start + step;
+    }
+    None
+}
+
+/// 确定性匹配 Rust 三语术语与用户自定义词表（最长匹配优先、防重叠）
+pub fn match_rust_glossary(
+    text: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    custom_glossary: Option<&[GlossaryEntry]>,
+    rust_slang: bool,
+    max_hits: usize,
+) -> Vec<(String, String)> {
+    let clean = text.trim();
+    if clean.is_empty() || max_hits == 0 {
+        return Vec::new();
+    }
+    let src_short = normalize_short_lang(src_lang);
+    let tgt_short = normalize_short_lang(tgt_lang);
+    if src_short == tgt_short {
+        return Vec::new();
+    }
+
+    let mut hits: Vec<(String, String)> = Vec::new();
+    let mut used_spans: Vec<(usize, usize)> = Vec::new();
+    let lower_text = clean.to_lowercase();
+
+    // 1. 优先匹配用户自定义术语表
+    if let Some(custom) = custom_glossary {
+        for entry in custom {
+            let src = entry.src.as_deref().unwrap_or("").trim();
+            let dst = entry.dst.as_deref().unwrap_or("").trim();
+            if src.is_empty() || dst.is_empty() {
+                continue;
+            }
+            let src_low = src.to_lowercase();
+            let span = if src_low.is_ascii() {
+                find_non_cjk_span(&lower_text, &src_low)
+            } else {
+                lower_text.find(&src_low).map(|p| (p, p + src_low.len()))
+            };
+            if let Some((s0, s1)) = span {
+                if !used_spans.iter().any(|&(u0, u1)| !(s1 <= u0 || s0 >= u1)) {
+                    used_spans.push((s0, s1));
+                    hits.push((src.to_string(), dst.to_string()));
+                    if hits.len() >= max_hits {
+                        return hits;
+                    }
+                }
+            }
+        }
+    }
+
+    if !rust_slang || !matches!(tgt_short, "zh" | "en" | "ru") {
+        return hits;
+    }
+
+    let glossary = compiled_glossary();
+    let entries = match src_short {
+        "zh" => &glossary.zh_entries,
+        "en" => &glossary.en_entries,
+        "ru" => &glossary.ru_entries,
+        _ => return hits,
+    };
+
+    let mut seen_ids: Vec<&str> = Vec::new();
+    for entry in entries {
+        let term = &glossary.terms[entry.term_idx];
+        if seen_ids.contains(&term.id.as_str()) {
+            continue;
+        }
+        let tgt_val = match tgt_short {
+            "zh" => term.zh.as_str(),
+            "en" => term.en.as_str(),
+            "ru" => term.ru.as_str(),
+            _ => "",
+        };
+        if tgt_val.is_empty() || entry.alias_lower == tgt_val.to_lowercase() {
+            continue;
+        }
+
+        let span = if entry.is_cjk {
+            lower_text
+                .find(&entry.alias_lower)
+                .map(|p| (p, p + entry.alias_lower.len()))
+        } else {
+            find_non_cjk_span(&lower_text, &entry.alias_lower)
+        };
+        let Some((s0, s1)) = span else {
+            continue;
+        };
+        if used_spans.iter().any(|&(u0, u1)| !(s1 <= u0 || s0 >= u1)) {
+            continue;
+        }
+
+        used_spans.push((s0, s1));
+        seen_ids.push(term.id.as_str());
+        hits.push((entry.alias.clone(), tgt_val.to_string()));
+        if hits.len() >= max_hits {
+            break;
+        }
+    }
+
+    hits
+}
+
+/// 压缩连续重复字符（拉丁/西里尔 ≥4 -> 2）与重复标点（≥4 -> 3），抑制 1.8B 尾部复读诱因
+pub fn compress_repeats(text: &str) -> String {
+    let single_line: String = text
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::with_capacity(single_line.len());
+    let mut prev_char: Option<char> = None;
+    let mut run_len = 0usize;
+
+    for ch in single_line.chars() {
+        if Some(ch) == prev_char {
+            run_len += 1;
+            let is_alpha_repeat = ch.is_ascii_alphabetic() || ('\u{0400}'..='\u{04ff}').contains(&ch);
+            let is_punct_repeat = matches!(ch, '!' | '！' | '?' | '？' | '.' | '。' | '…' | '~');
+            if is_alpha_repeat && run_len > 2 {
+                continue;
+            }
+            if is_punct_repeat && run_len > 3 {
+                continue;
+            }
+        } else {
+            prev_char = Some(ch);
+            run_len = 1;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+/// 估算输入噪声分 [0.0, 1.0]，复刻训练/评测一致特征，供混合路由器打分
+pub fn compute_noise_score(body: &str) -> f64 {
+    let s = body.trim();
+    if s.is_empty() {
+        return 1.0;
+    }
+    let non_ws: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if non_ws.is_empty() {
+        return 1.0;
+    }
+    let valid_count = non_ws
+        .iter()
+        .filter(|&&c| {
+            c.is_ascii_alphanumeric()
+                || ('\u{4e00}'..='\u{9fff}').contains(&c)
+                || ('\u{0400}'..='\u{04ff}').contains(&c)
+                || matches!(
+                    c,
+                    '.' | ',' | '!' | '?' | ';' | ':' | '\'' | '"' | '(' | ')' | '-' | '/' | '@'
+                        | '#' | '$' | '%' | '&' | '*' | '+' | '？' | '！' | '，' | '。' | '、'
+                        | '：' | '；' | '（' | '）'
+                )
+        })
+        .count();
+    let foreign_ratio = 1.0 - (valid_count as f64 / non_ws.len() as f64);
+
+    let mut score = 0.0f64;
+    if foreign_ratio > 0.15 {
+        score += (foreign_ratio * 2.0).min(0.7);
+    }
+    if s.chars().any(|c| {
+        matches!(
+            c,
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ç' | 'è' | 'é' | 'ê' | 'ë' | 'ì' | 'í' | 'î'
+                | 'ï' | 'ñ' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ù' | 'ú' | 'û' | 'ü' | 'ý' | 'ÿ'
+                | 'č' | 'ď' | 'ě' | 'ň' | 'ř' | 'š' | 'ť' | 'ů' | 'ž' | '¨'
+        )
+    }) {
+        score += 0.45;
+    }
+
+    if (4..=12).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic()) {
+        let vowels = s
+            .chars()
+            .filter(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+            .count();
+        let chars: Vec<char> = s.chars().collect();
+        let case_switches = chars
+            .windows(2)
+            .filter(|w| w[0].is_ascii_lowercase() != w[1].is_ascii_lowercase())
+            .count();
+        if case_switches >= 2 || vowels == 0 {
+            score += 0.65;
+        }
+    }
+
+    ((score.min(1.0) * 1000.0).round()) / 1000.0
+}
+
+/// 清洗最近对话上下文（最多取最近 2 条，过滤空串并压平换行）
+fn sanitize_recent_context(context: &[String]) -> Vec<String> {
+    let cleaned: Vec<String> = context
+        .iter()
+        .rev()
+        .map(|line| {
+            line.replace(['\r', '\n'], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .take(2)
+        .collect();
+    cleaned.into_iter().rev().collect()
+}
+
+/// 构造与 HY-MT1.5 v3 SFT/DPO 训练完全一致的 Prompt v3（Prefix Cache 100% 命中）
+pub fn format_hymt_prompt_v3(
+    tgt_lang: &str,
+    source_text: &str,
+    glossary_hits: &[(String, String)],
+    protected_players: &[String],
+    context: &[String],
+) -> String {
+    let tgt_name = match normalize_short_lang(tgt_lang) {
+        "zh" => "中文",
+        "en" => "英语",
+        "ru" => "俄语",
+        _ => "英语",
+    };
+    let mut lines = vec![format!(
+        "译为{tgt_name}，只输出译文，保留人名/坐标/数字/否定："
+    )];
+    if !glossary_hits.is_empty() {
+        let terms_str = glossary_hits
+            .iter()
+            .take(4)
+            .map(|(k, v)| format!("{}->{}", k.replace(['\r', '\n'], " ").trim(), v.replace(['\r', '\n'], " ").trim()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if !terms_str.is_empty() {
+            lines.push(format!("[术语] {terms_str}"));
+        }
+    }
+    let clean_players: Vec<String> = protected_players
+        .iter()
+        .map(|p| p.replace(['\r', '\n'], " ").trim().to_string())
+        .filter(|p| !p.is_empty())
+        .take(6)
+        .collect();
+    if !clean_players.is_empty() {
+        lines.push(format!("[原样] {}", clean_players.join(", ")));
+    }
+    let recent_ctx = sanitize_recent_context(context);
+    if !recent_ctx.is_empty() {
+        lines.push(format!("[上文] {}", recent_ctx.join(" | ")));
+    }
+    lines.push(format!(
+        "[原文] {}",
+        source_text.replace(['\r', '\n'], " ").trim()
+    ));
+    format!(
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>{}<｜hy_Assistant｜>",
+        lines.join("\n")
+    )
+}
+
+fn contains_negation(text: &str) -> bool {
+    static NEG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = NEG_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:no1|no\s*one|nobody|dont|don't|do\s+not|stop|never|cant|can't|not|no\s+need|no\s+more)\b|别|不要|别去|别再|没人|千万别|先别|不用|不能|没",
+        )
+        .unwrap()
+    });
+    if re.is_match(text) {
+        return true;
+    }
+    let low = text.to_lowercase();
+    low.split(|c: char| !c.is_alphanumeric() && !('\u{0400}'..='\u{04ff}').contains(&c))
+        .any(|w| matches!(w, "не" | "нельзя" | "хватит" | "никто" | "никому"))
+}
+
+/// 基于 `router_weights_v3.json` 8 维零泄漏逻辑回归计算云端精译概率 `p_cloud`
+pub fn compute_router_p_cloud(
+    source_text: &str,
+    translated_text: &str,
+    src_short: &str,
+    target_lang: &str,
+    min_logprob: f64,
+    mean_logprob: f64,
+    protected_players: &[String],
+) -> f64 {
+    let untranslated = translation_looks_untranslated(source_text, translated_text, target_lang);
+    let guard_fail = if untranslated { 1.0 } else { 0.0 };
+
+    let src_len = source_text.chars().count().max(1) as f64;
+    let dst_len = translated_text.chars().count().max(1) as f64;
+    let len_ratio_dev = (dst_len / src_len).ln().abs().min(3.0);
+    let noise_score = compute_noise_score(source_text);
+    let has_neg = if contains_negation(source_text) {
+        1.0
+    } else {
+        0.0
+    };
+    let dst_lower = translated_text.to_lowercase();
+    let name_missing = if protected_players
+        .iter()
+        .any(|p| !p.is_empty() && !dst_lower.contains(&p.to_lowercase()))
+    {
+        1.0
+    } else {
+        0.0
+    };
+    let is_ru_src = if src_short == "ru" { 1.0 } else { 0.0 };
+
+    const MEAN: [f64; 8] = [
+        0.02398, -0.91473, -0.26755, 0.69322, 0.02298, 0.0708, 0.06993, 0.00039,
+    ];
+    const STD: [f64; 8] = [
+        0.15301, 0.73073, 0.22422, 0.48405, 0.09544, 0.2565, 0.25504, 0.01963,
+    ];
+    const WEIGHTS: [f64; 8] = [
+        1.45374, -0.57742, -1.14034, -0.06398, 0.36951, -0.00487, 0.22392, 0.07684,
+    ];
+    const BIAS: f64 = -1.53617;
+
+    let feats = [
+        guard_fail,
+        min_logprob,
+        mean_logprob,
+        len_ratio_dev,
+        noise_score,
+        has_neg,
+        name_missing,
+        is_ru_src,
+    ];
+    let mut z = BIAS;
+    for i in 0..8 {
+        z += ((feats[i] - MEAN[i]) / STD[i]) * WEIGHTS[i];
+    }
+    let mut p = 1.0 / (1.0 + (-z).exp());
+    if untranslated {
+        p = p.max(0.95);
+    }
+    ((p.clamp(0.0, 1.0) * 1000.0).round()) / 1000.0
+}
+
+fn extract_completion_logprobs(parsed: &serde_json::Value) -> (f64, f64) {
+    let Some(arr) = parsed["completion_probabilities"].as_array() else {
+        return (-0.91473, -0.26755);
+    };
+    let mut vals = Vec::with_capacity(arr.len());
+    for item in arr {
+        let lp = item["probs"][0]["logprob"]
+            .as_f64()
+            .or_else(|| item["top_logprobs"][0]["logprob"].as_f64())
+            .or_else(|| item["logprob"].as_f64());
+        if let Some(v) = lp.filter(|x| x.is_finite()) {
+            vals.push(v);
+        }
+    }
+    if vals.is_empty() {
+        return (-0.91473, -0.26755);
+    }
+    let min_lp = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let mean_lp = vals.iter().sum::<f64>() / (vals.len() as f64);
+    (min_lp, mean_lp)
+}
+
+fn build_local_system_prompt(
+    target_lang: &str,
+    source_lang: Option<&str>,
+    opts: &TranslateOptions,
+) -> String {
+    let target_name = lang_label(target_lang);
     let sp = style_prompt(opts.style.as_deref());
     let rust_slang = opts.rust_slang.unwrap_or(true);
     let preserve_entities = opts.preserve_entities.unwrap_or(true);
     let concise = opts.concise.unwrap_or(true);
 
+    let header = if let Some(src) = source_lang {
+        format!(
+            "Translate the user's message from {} into natural, concise {target_name} for Rust game chat.",
+            lang_label(src)
+        )
+    } else {
+        format!("Translate the user's message into natural, concise {target_name} for Rust game chat.")
+    };
+
     let mut lines = vec![
-        "You are a translator for Rust (survival game) chat.".to_string(),
+        header,
         sp.to_string(),
-        if concise {
-            "Output a single short clean line only.".to_string()
-        } else {
-            "Translate accurately and naturally.".to_string()
-        },
-        "Rules: Output ONLY the translation. No quotes or extra explanation.".to_string(),
+        format!(
+            "Output ONLY the {target_name} translation. Never repeat the source text, never add labels like 'Text:' or quotes."
+        ),
+        "If the user's input is pure symbols, emoji shortcodes, numbers, or unreadable noise, return it unchanged and NEVER copy or invent text from recent context.".to_string(),
     ];
+    if concise {
+        lines.push("Keep it to one short clean line.".to_string());
+    }
     if preserve_entities {
-        lines.push("Keep coordinates (M14), numbers, URLs, and player names unchanged.".to_string());
+        lines.push("Keep coordinates (M14), numbers, URLs, brand names, and player names unchanged.".to_string());
+        if let Some(players) = &opts.protected_players {
+            let clean_players: Vec<String> = players
+                .iter()
+                .map(|p| p.replace(['\r', '\n'], " ").trim().to_string())
+                .filter(|p| !p.is_empty())
+                .take(8)
+                .collect();
+            if !clean_players.is_empty() {
+                lines.push(format!(
+                    "Keep active teammate names verbatim: {}.",
+                    clean_players.join(", ")
+                ));
+            }
+        }
     }
     if rust_slang {
         lines.push(
-            "Use proper Rust terms (raid=抄家, TC=领地柜, bag=睡袋, HV=高速火箭, FOB=前线基地).".to_string(),
+            "Use proper Rust terms (raid=抄家, TC=领地柜, Dome=大铁球, Arctic=极地, Ferry Terminal=轮渡码头, Abandoned Military Base=废弃军事基地, Giant Excavator=巨挖, compound=大墙外院(never 前哨站), Outpost=前哨站, foundy wipe=连地基拆平(never 擦图/清档), bed=床(120s CD, never 睡袋), bag=睡袋, F1/imma f1=按F1自杀回城(not grenade), incendiary=燃烧火箭弹, hemp=亚麻, dc=Discord, depo=存物资, HV=高速火箭, FOB=前线基地, Airfield=机场, Launch Site=发射场, Mil Tunnels=军事隧道, Large Oil=大油井, Small Oil=小油井, Cargo=货船, Bandit=强盗营地, Missile Silo=导弹井).".to_string(),
         );
+        lines.push(
+            "Common player typos: whit=with, halfd=half, juest=just, alied=allied, builidng=building, unkeep=upkeep, attasck/atack=attack heli.".to_string(),
+        );
+    }
+    if let Some(ctx_list) = &opts.context {
+        let recent_ctx = sanitize_recent_context(ctx_list);
+        if !recent_ctx.is_empty() {
+            lines.push(format!(
+                "Read-only recent chat context (ONLY for disambiguation; NEVER copy, translate, or repeat anything from it): {}",
+                recent_ctx.join(" | ")
+            ));
+        }
     }
     if let Some(list) = &opts.custom_glossary {
         let mut count = 0usize;
@@ -949,7 +1619,15 @@ impl LocalEngineManager {
             "--port",
             &self.port.to_string(),
             "-c",
-            "2048",
+            "1024",
+            "-np",
+            "1",
+            "-fa",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
             "-ngl",
             &ngl.to_string(),
             "-t",
@@ -1556,51 +2234,21 @@ impl LocalEngineManager {
         self.get_status().await
     }
 
-    pub async fn translate_local(
+    async fn request_local_completion(
         &self,
-        text: &str,
-        target_lang: &str,
-        options: &TranslateOptions,
-    ) -> Result<LocalTranslateData, (u16, &'static str)> {
-        let clean = text.trim();
-        if clean.is_empty() {
-            return Err((400, "empty_text"));
-        }
-        if !self.is_server_healthy(750).await {
-            return Err((503, "local_engine_not_running"));
-        }
-
-        let preserve_entities = options.preserve_entities.unwrap_or(true);
-        let temp = options
-            .temperature
-            .filter(|t| t.is_finite())
-            .unwrap_or(0.1)
-            .clamp(0.0, 0.7);
-        let target_name = lang_label(target_lang);
-        let explicit_source = options
-            .source_lang
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "auto");
-        let user_prompt = if let Some(src) = explicit_source {
-            format!(
-                "Source: {}\nTarget: {target_name}\nText: {clean}",
-                lang_label(src)
-            )
-        } else {
-            format!("Target: {target_name}\nText: {clean}")
-        };
-
+        system_prompt: &str,
+        user_text: &str,
+        temp: f64,
+    ) -> Result<String, (u16, &'static str)> {
         let payload = serde_json::json!({
             "temperature": temp,
             "max_tokens": 180,
             "messages": [
-                { "role": "system", "content": build_local_system_prompt(options) },
-                { "role": "user", "content": user_prompt }
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": user_text }
             ]
         });
 
-        let t0 = Instant::now();
         let res = self
             .http
             .post(format!("http://127.0.0.1:{}/v1/chat/completions", self.port))
@@ -1616,7 +2264,6 @@ impl LocalEngineManager {
                 }
             })?;
 
-        let latency_ms = t0.elapsed().as_millis().max(1) as u64;
         if !res.status().is_success() {
             return Err((502, "local_engine_http_error"));
         }
@@ -1624,13 +2271,176 @@ impl LocalEngineManager {
         let parsed: serde_json::Value = res.json().await.map_err(|_| (502, "local_engine_error"))?;
         let raw_content = parsed["choices"][0]["message"]["content"]
             .as_str()
-            .unwrap_or("")
-            .trim();
-        let translated = raw_content
-            .trim_matches(|c| matches!(c, '"' | '\'' | '「' | '『' | '」' | '』'))
-            .trim()
-            .to_string();
+            .unwrap_or("");
+        Ok(sanitize_local_translation(raw_content))
+    }
 
+    /// 使用与 HY-MT1.5 v3 SFT+DPO 完全一致的 Prompt v3 + DRY 采样调用 `/completion`，并回传 logprob
+    async fn request_prompt_v3_completion(
+        &self,
+        prompt: &str,
+        max_tokens: usize,
+        temp: f64,
+    ) -> Result<(String, f64, f64), (u16, &'static str)> {
+        let payload = serde_json::json!({
+            "prompt": prompt,
+            "n_predict": max_tokens,
+            "temperature": temp,
+            "top_p": 1.0,
+            "repeat_penalty": 1.12,
+            "repeat_last_n": 32,
+            "dry_multiplier": 0.8,
+            "dry_base": 1.75,
+            "dry_allowed_length": 2,
+            "n_probs": 1,
+            "cache_prompt": true,
+            "stop": ["<｜hy_place▁holder▁no▁2｜>", "<｜hy_User｜>", "<｜hy_begin▁of▁sentence｜>"]
+        });
+
+        let res = self
+            .http
+            .post(format!("http://127.0.0.1:{}/completion", self.port))
+            .timeout(Duration::from_secs(12))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    (504, "local_engine_timeout")
+                } else {
+                    (504, "local_engine_error")
+                }
+            })?;
+
+        if !res.status().is_success() {
+            return Err((502, "local_engine_http_error"));
+        }
+
+        let parsed: serde_json::Value = res.json().await.map_err(|_| (502, "local_engine_error"))?;
+        let raw_content = parsed["content"].as_str().unwrap_or("");
+        let (min_lp, mean_lp) = extract_completion_logprobs(&parsed);
+        Ok((sanitize_local_translation(raw_content), min_lp, mean_lp))
+    }
+
+    pub async fn translate_local(
+        &self,
+        text: &str,
+        target_lang: &str,
+        options: &TranslateOptions,
+    ) -> Result<LocalTranslateData, (u16, &'static str)> {
+        let clean = text.trim();
+        if clean.is_empty() {
+            return Err((400, "empty_text"));
+        }
+        if !self.is_server_healthy(750).await {
+            return Err((503, "local_engine_not_running"));
+        }
+
+        let preserve_entities = options.preserve_entities.unwrap_or(true);
+        let rust_slang = options.rust_slang.unwrap_or(true);
+        let raw_temp = options
+            .temperature
+            .filter(|t| t.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 0.7);
+        // 低于等于 0.15（含前端默认 0.1）统一走 0.0 贪心解码以对齐 SFT+DPO 验收配置
+        let decode_temp = if raw_temp <= 0.15 { 0.0 } else { raw_temp };
+
+        let explicit_source = options
+            .source_lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto");
+        let detected = detect_source_lang(clean);
+        let effective_source = explicit_source.or_else(|| if detected != "auto" { Some(detected) } else { None });
+        let src_short = normalize_short_lang(effective_source.unwrap_or(detected));
+        let tgt_short = normalize_short_lang(target_lang);
+
+        let compressed = compress_repeats(clean);
+        let input_for_model = if compressed.is_empty() {
+            clean.to_string()
+        } else {
+            compressed
+        };
+
+        let mut protected_players: Vec<String> = Vec::new();
+        if preserve_entities {
+            if let Some(players) = &options.protected_players {
+                let low = input_for_model.to_lowercase();
+                for p in players {
+                    let trimmed = p.trim();
+                    if trimmed.len() >= 2 && low.contains(&trimmed.to_lowercase()) {
+                        protected_players.push(trimmed.to_string());
+                        if protected_players.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let t0 = Instant::now();
+        let (mut translated, mut p_cloud) = if matches!(tgt_short, "zh" | "en" | "ru") {
+            let hits = match_rust_glossary(
+                &input_for_model,
+                src_short,
+                tgt_short,
+                options.custom_glossary.as_deref(),
+                rust_slang,
+                4,
+            );
+            let prompt_v3 = format_hymt_prompt_v3(
+                target_lang,
+                &input_for_model,
+                &hits,
+                &protected_players,
+                options.context.as_deref().unwrap_or(&[]),
+            );
+            let n_predict = (input_for_model.chars().count() * 3 + 24).clamp(48, 160);
+            let (out, min_lp, mean_lp) = self
+                .request_prompt_v3_completion(&prompt_v3, n_predict, decode_temp)
+                .await?;
+            let score = compute_router_p_cloud(
+                &input_for_model,
+                &out,
+                src_short,
+                target_lang,
+                min_lp,
+                mean_lp,
+                &protected_players,
+            );
+            (out, score)
+        } else {
+            // 日/韩语不在 1.8B v3 三语训练集范围内，保留 chat 推理并标高 p_cloud 交由混合云端/自填 API 优化
+            let system_prompt = build_local_system_prompt(target_lang, effective_source, options);
+            let out = self
+                .request_local_completion(&system_prompt, &input_for_model, raw_temp.max(0.1))
+                .await?;
+            (out, 0.95)
+        };
+
+        // 若仍出现原文原样复读或残留源语言，用极简零干扰 Chat 指令兜底重试一次
+        if translation_looks_untranslated(&input_for_model, &translated, target_lang) {
+            let target_name = lang_label(target_lang);
+            let retry_sys = format!(
+                "Translate the user's text into {target_name}. Output ONLY the {target_name} translation."
+            );
+            if let Ok(retried) = self
+                .request_local_completion(&retry_sys, &input_for_model, 0.0)
+                .await
+            {
+                if !retried.is_empty()
+                    && !translation_looks_untranslated(&input_for_model, &retried, target_lang)
+                {
+                    translated = retried;
+                }
+            }
+            if translation_looks_untranslated(&input_for_model, &translated, target_lang) {
+                p_cloud = p_cloud.max(0.95);
+            }
+        }
+
+        let latency_ms = t0.elapsed().as_millis().max(1) as u64;
         if translated.is_empty() {
             return Err((502, "local_engine_empty_output"));
         }
@@ -1647,13 +2457,11 @@ impl LocalEngineManager {
             ok: true,
             source_text: clean.to_string(),
             translated_text: translated,
-            source_lang: explicit_source
-                .unwrap_or_else(|| detect_source_lang(clean))
-                .to_string(),
+            source_lang: explicit_source.unwrap_or(detected).to_string(),
             target_lang: target_lang.to_string(),
             route: "local_v3".to_string(),
             latency_ms,
-            p_cloud: 0.0,
+            p_cloud,
             fallback_used: false,
             protected_entities: if preserve_entities {
                 extract_protected_entities(clean)
@@ -2115,5 +2923,109 @@ mod tests {
         assert_eq!(reloaded.active_device, "idle");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sanitize_and_untranslated_echo_detection_work_for_1_8b_outputs() {
+        assert_eq!(
+            super::sanitize_local_translation("Text: This is ScrapBox"),
+            "This is ScrapBox"
+        );
+        assert_eq!(
+            super::sanitize_local_translation("「译文：门口有人蹲」\nExtra line"),
+            "门口有人蹲"
+        );
+        assert!(super::translation_looks_untranslated(
+            "这是ScrapBox工具",
+            "这是ScrapBox工具",
+            "en"
+        ));
+        assert!(!super::translation_looks_untranslated(
+            "这是ScrapBox工具",
+            "This is the ScrapBox tool",
+            "en"
+        ));
+        assert!(super::translation_looks_untranslated(
+            "doorcampers outside",
+            "doorcampers outside",
+            "zh-CN"
+        ));
+        assert!(!super::translation_looks_untranslated(
+            "doorcampers outside",
+            "门口有人蹲",
+            "zh-CN"
+        ));
+    }
+
+    #[test]
+    fn glossary_matcher_prompt_v3_and_router_score_work() {
+        let custom = vec![super::GlossaryEntry {
+            src: Some("ScrapBox".to_string()),
+            dst: Some("ScrapBox".to_string()),
+        }];
+        let hits = super::match_rust_glossary(
+            "大铁球和极地还有大油井",
+            "zh",
+            "en",
+            Some(&custom),
+            true,
+            4,
+        );
+        assert!(hits.iter().any(|(_, v)| v == "Dome"));
+        assert!(hits.iter().any(|(_, v)| v == "Arctic Research Base"));
+        assert!(hits.iter().any(|(_, v)| v == "Large Oil Rig"));
+
+        let prompt = super::format_hymt_prompt_v3(
+            "en",
+            "大铁球有人",
+            &hits,
+            &["Kestrel".to_string()],
+            &["先别冲".to_string(), "看大铁球".to_string(), "上面有人".to_string()],
+        );
+        assert!(prompt.starts_with("<｜hy_begin▁of▁sentence｜><｜hy_User｜>译为英语"));
+        assert!(prompt.contains("[术语]"));
+        assert!(prompt.contains("[原样] Kestrel"));
+        assert!(prompt.contains("[上文] 看大铁球 | 上面有人"));
+        assert!(!prompt.contains("先别冲"));
+        assert!(prompt.ends_with("[原文] 大铁球有人<｜hy_Assistant｜>"));
+
+        let sys_prompt = super::build_chat_system_prompt(
+            "zh-CN",
+            Some("en"),
+            &super::TranslateOptions {
+                protected_players: Some(vec!["Kestrel".to_string()]),
+                context: Some(vec!["msg1".to_string(), "msg2".to_string(), "msg3".to_string()]),
+                ..Default::default()
+            },
+        );
+        assert!(sys_prompt.contains("compound=大墙外院"));
+        assert!(sys_prompt.contains("attasck/atack=attack heli"));
+        assert!(sys_prompt.contains("NEVER copy or invent text from recent context"));
+        assert!(sys_prompt.contains("Keep active teammate names verbatim: Kestrel."));
+        assert!(sys_prompt.contains("msg2 | msg3"));
+        assert!(!sys_prompt.contains("msg1"));
+
+        assert_eq!(super::compress_repeats("gooooooo!!!!!"), "goo!!!");
+
+        let low_risk = super::compute_router_p_cloud(
+            "大铁球",
+            "Dome",
+            "zh",
+            "en",
+            -0.25,
+            -0.08,
+            &[],
+        );
+        let high_risk = super::compute_router_p_cloud(
+            "极地",
+            "极地",
+            "zh",
+            "en",
+            -2.4,
+            -1.2,
+            &[],
+        );
+        assert!(low_risk < 0.25, "expected low_risk < 0.25, got {low_risk}");
+        assert!(high_risk >= 0.95, "expected high_risk >= 0.95, got {high_risk}");
     }
 }

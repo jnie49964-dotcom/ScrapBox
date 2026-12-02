@@ -297,7 +297,7 @@ test('regression: invalid URL, invalid JSON object, 413 pause/close, admin CORS 
   try {
     const st = await fetch(`${base}/v1/status`);
     const stJson = await st.json();
-    assert.equal(stJson.version, '0.3.0');
+    assert.equal(stJson.version, '0.4.0');
 
     // 非法 URL 不崩进程（返回 400 invalid_url）
     const badUrlRaw = await sendRawHttpRequest(gwPort, 'GET http://[::1/bad HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');

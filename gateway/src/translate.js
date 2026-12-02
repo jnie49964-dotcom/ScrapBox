@@ -58,16 +58,36 @@ function buildSystemPrompt(options = {}) {
       : 'Translate naturally without forcing brevity if extra clarity helps.',
     'Rules:',
     '- Output ONLY the final translation. No quotes, no explanations, no prefix.',
+    '- If the input is pure symbols, emoji shortcodes, numbers, or unreadable noise, return it unchanged and NEVER copy or invent text from recent context.',
   ];
 
   if (preserveEntities) {
-    lines.push('- Preserve grid coordinates (e.g. M14, K12), numbers, URLs, placeholders ([#1]), and player names verbatim.');
+    lines.push('- Preserve grid coordinates (e.g. M14, AC12), numbers, URLs, placeholders ([#1]), and player names verbatim.');
+    if (Array.isArray(opts.protectedPlayers)) {
+      const players = opts.protectedPlayers
+        .map((p) => String(p || '').replace(/[\r\n"]+/g, ' ').trim().slice(0, 32))
+        .filter(Boolean)
+        .slice(0, 8);
+      if (players.length > 0) {
+        lines.push(`- Keep active teammate names verbatim: ${players.join(', ')}.`);
+      }
+    }
   }
   if (rustSlang) {
-    lines.push('- Keep accurate Rust game terminology (raid=抄家/炸家, TC=领地柜, bag=睡袋, upkeep=维护费, oil=油井, HV=高速火箭, grub=老六, juiced=肥, FOB=前线基地).');
+    lines.push('- Keep accurate Rust game terminology (raid=抄家/炸家, TC=领地柜, Dome=大铁球, Arctic=极地, Ferry Terminal=轮渡码头, Abandoned Military Base=废弃军事基地, Giant Excavator=巨挖, compound=大墙外院(never 前哨站), Outpost=前哨站, foundy wipe=连地基拆平(never 擦图/清档), bed=床(never 睡袋), bag=睡袋, F1=按F1自杀回城(not grenade), incendiary=燃烧火箭弹, hemp=亚麻, dc=Discord, depo=存物资, upkeep=维护费, oil=油井, HV=高速火箭, grub=老六, juiced=肥, FOB=前线基地).');
+    lines.push('- Correct common player typos (whit=with, halfd=half, juest=just, alied=allied, builidng=building, unkeep=upkeep, attasck/atack=attack heli).');
   }
   for (const { src, dst } of glossary) {
     lines.push(`- Always translate "${src}" as "${dst}".`);
+  }
+  if (Array.isArray(opts.context)) {
+    const ctx = opts.context
+      .slice(-2)
+      .map((s) => String(s || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 80))
+      .filter(Boolean);
+    if (ctx.length > 0) {
+      lines.push(`- Read-only recent chat context (ONLY for disambiguation; NEVER copy or repeat anything from it): ${ctx.join(' | ')}`);
+    }
   }
   return lines.join('\n');
 }

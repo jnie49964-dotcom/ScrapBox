@@ -3,7 +3,10 @@ export type View = 'rustplus' | 'player' | 'translate' | 'bot' | 'models';
 export type UiLang = 'zh-CN' | 'en' | 'ru';
 export type UiLangPref = 'auto' | UiLang;
 export type CloseAction = 'ask' | 'tray' | 'exit';
-export type TranslationTier = 'hybrid' | 'local' | 'cloud';
+export type TranslationTier = 'local' | 'hybrid' | 'custom';
+export type DsRoutePolicy = 'smart' | 'always';
+export type CustomApiPolicy = 'always' | 'smart';
+export type TranslateRoute = 'l0' | 'local_v3' | 'cloud' | 'hybrid_cloud' | 'custom' | 'hybrid_custom';
 export type TargetLang = 'zh-CN' | 'en' | 'ru' | 'ja' | 'ko';
 export type SourceLang = 'auto' | TargetLang;
 export type SendChannel = 'team' | 'clan' | 'auto';
@@ -43,6 +46,8 @@ export interface GatewayStatus {
 
 export interface Settings {
   tier: TranslationTier;
+  dsPolicy: DsRoutePolicy;
+  customPolicy: CustomApiPolicy;
   neverFallback: boolean;
   bidirectionalZhEn: boolean;
   sourceLang: SourceLang;
@@ -53,6 +58,39 @@ export interface Settings {
   translatePrefs: TranslatePrefs;
   uiLang: UiLangPref;
   closeAction: CloseAction;
+}
+
+/** 桌面端统一翻译引擎与自定义 API 配置 */
+export interface TranslateBackendConfig {
+  mode: TranslationTier;
+  dsPolicy: DsRoutePolicy;
+  customPolicy: CustomApiPolicy;
+  gatewayUrl: string;
+  cloudEnabled: boolean;
+  routerThreshold: number;
+  customBaseUrl: string;
+  customModel: string;
+  hasCustomApiKey: boolean;
+  maskedCustomApiKey: string;
+  dpapiProtected: boolean;
+  prefs: {
+    style: TranslateStyle;
+    rustSlang: boolean;
+    preserveEntities: boolean;
+    concise: boolean;
+    temperature: number;
+    customGlossary: GlossaryEntry[];
+  };
+}
+
+/** 自定义 OpenAI/DeepSeek 兼容接口连通性测试结果 */
+export interface CustomApiTestResult {
+  ok: boolean;
+  endpoint: string;
+  model: string;
+  translatedText: string;
+  latencyMs: number;
+  error?: string;
 }
 
 export interface SavedRustServer {
@@ -145,7 +183,7 @@ export interface TranslateResult {
   translatedText: string;
   sourceLang: string;
   targetLang: string;
-  route: 'l0' | 'local_v3' | 'cloud' | 'hybrid_cloud';
+  route: TranslateRoute;
   latencyMs: number;
   pCloud: number;
   fallbackUsed: boolean;
@@ -182,7 +220,7 @@ export interface ClanMessage {
   grid?: string;
   original: string;
   translated: string;
-  route: 'l0' | 'local_v3' | 'cloud' | 'hybrid_cloud';
+  route: TranslateRoute;
   latencyMs: number;
   pCloud: number;
   timestamp: number;

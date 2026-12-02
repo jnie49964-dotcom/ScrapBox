@@ -5,8 +5,8 @@
     <a href="README.md">简体中文</a> · <strong>English</strong> · <a href="https://jnie49964-dotcom.github.io/ScrapBox/">Official Website</a>
   </p>
   <p>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.3.0.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_Setup_v0.3.0-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.3.0-22262e?style=for-the-badge" alt="Release v0.3.0" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.4.0.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_Setup_v0.4.0-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.0-22262e?style=for-the-badge" alt="Release v0.4.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-3b4252?style=for-the-badge" alt="License" /></a>
   </p>
 </div>
@@ -15,7 +15,7 @@
 
 ## Overview
 
-**ScrapBox** is a native Windows companion client for *Rust* built on Rust and WebView2. It consolidates **stateless Rust+ pairing and WebSocket relay**, **hybrid local/cloud neural translation**, **bidirectional in-game chat translation**, **world event and vending telemetry**, and **player profile lookup** into a sub-7 MB standalone binary—operating strictly via official Rust+ protocols without touching game memory or processes.
+**ScrapBox** is a native Windows companion client for *Rust* built on Rust and WebView2. It consolidates **stateless Rust+ pairing and WebSocket relay**, **hybrid local/cloud neural translation**, **bidirectional in-game chat translation**, **squad & server status broadcasts**, and **player profile lookup** into a sub-7 MB standalone binary—operating strictly via official Rust+ protocols without touching game memory or processes.
 
 ---
 
@@ -24,21 +24,21 @@
 | Module | Technical Summary |
 | :--- | :--- |
 | **Stateless Rust+ Relay & Multi-Server Vault** | Provides cloud SSE pairing relay and automatic WebSocket fallback for restricted network environments, paired with startup auto-connect, exponential-backoff reconnect, and isolated per-server credential storage. |
-| **Hybrid Bidirectional Translation** | Built-in **Chinese ↔ English automatic bidirectional detection** (with Russian support), preserving map grid coordinates and tactical callouts. Supports offline `1.8B Q5_K_M` inference (**GPU acceleration** or **0-VRAM CPU mode**) with cloud fallback. |
-| **World Event & Vending Telemetry** | Tracks Cargo Ship, Patrol Helicopter, CH47, Supply Drop, and Locked Crate spawns, monitors watched items across map vending machines, and reports squad online/death/AFK transitions to Team or Clan chat. |
-| **Minimal Native Footprint & Security** | `3.97 MB` installer; automatic **ZH / EN / RU** UI localization synced with Windows system language; strict CSRF/Host guards on local loopback APIs, Windows Job Object lifecycle binding, and zero server-side credential persistence. |
+| **Three-Tier Bidirectional Translation** | Built-in **191-term Rust glossary** and L0 noise filters across **Local Offline** (`1.8B Q5_K_M` native Prompt v3, GPU or 0-VRAM CPU), **DeepSeek API Boost** (8-feature confidence router), and **Custom API** (DPAPI-encrypted OpenAI-compatible BYOK), shared seamlessly between the UI and in-game chat bot. |
+| **Squad Telemetry & Server Commands** | Tracks teammate online/offline, death, and AFK transitions with live grid coordinates, answers in-game chat commands for population and day/night timers, and includes `not_found`/`no_clan` circuit-breaker guards. |
+| **Minimal Native Footprint & Security** | `4.05 MB` installer; automatic **ZH / EN / RU** UI localization synced with Windows system language; strict CSRF/Host guards on local loopback APIs, Windows Job Object lifecycle binding, and zero server-side credential persistence. |
 
 ---
 
 ## Quick Start
 
-1. Download **[ScrapBox-Setup-v0.3.0.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.3.0.exe)** (Windows 10 / 11 x64).
+1. Download **[ScrapBox-Setup-v0.4.0.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.4.0.exe)** (Windows 10 / 11 x64).
 2. Complete the setup wizard (models and user data reside under `%LOCALAPPDATA%\ScrapBox` and remain intact across updates).
 3. Sign in once via Steam OpenID, then click **Pair with Server** in-game to connect automatically. Optional offline translation weights can be deployed with one click under the **Models** tab.
 
 **Installer Checksum (SHA-256)**
 ```text
-e4ef71f0abf56367b63ff7b67563b638ada311e9f337cf431295bfe518968674  ScrapBox-Setup-v0.3.0.exe
+f255ec54fec9f78a6bdb42281a4feae55d1e2d080ff29ec20ec2ffaec7e48bdd  ScrapBox-Setup-v0.4.0.exe
 ```
 
 ---

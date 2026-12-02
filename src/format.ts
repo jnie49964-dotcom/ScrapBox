@@ -32,6 +32,8 @@ export const ROUTE_LABEL: Record<ClanMessage['route'], string> = {
   local_v3: '本机',
   hybrid_cloud: '云端精译',
   cloud: '云端',
+  custom: '自填 API',
+  hybrid_custom: '自填精译',
 };
 
 export const LANG_LABEL: Record<TargetLang, string> = {
@@ -54,9 +56,9 @@ export const CHANNEL_LABEL: Record<SendChannel, string> = {
 };
 
 export const TIER_INFO: Record<TranslationTier, { title: string; desc: string }> = {
-  hybrid: { title: '智能', desc: '日常句子本机秒翻，难句自动交给云端' },
-  local: { title: '仅本机', desc: '聊天内容不出电脑，断网也能用' },
-  cloud: { title: '仅云端', desc: '全部在线翻译，不占用电脑内存' },
+  local: { title: '独立本地', desc: '仅用本机微调模型，100% 离线，聊天内容不出电脑' },
+  hybrid: { title: 'DS API 优化', desc: '本机模型毫秒响应，难句自动交由官方 DeepSeek API 精译' },
+  custom: { title: '自定义 API', desc: '填写自己的 DeepSeek / OpenAI 兼容密钥，直连不经中转' },
 };
 
 /* ---------------- 玩家查询 ---------------- */

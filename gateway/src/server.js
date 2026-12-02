@@ -123,7 +123,7 @@ function buildStatusPayload(cfg, limiter, startedAt, pairRelay, wsRelay) {
   return {
     ok: true,
     service: 'scrapbox-gateway',
-    version: '0.3.0',
+    version: '0.4.0',
     cloudEnabled: !limiter.runtimePaused && !cfg.killSwitch,
     cloudAvailable: cloud.available,
     cloudReason: cloud.reason,

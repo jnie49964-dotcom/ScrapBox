@@ -7,9 +7,11 @@ import {
   getLocalEngineStatus,
   getRustPlusState,
   getSystemInfo,
+  getTranslateBackendConfig,
   isDesktopApp,
   isFramelessDesktop,
   quitDesktopApp,
+  saveTranslateBackendConfig,
   sendClanMessage,
   startEnvSetup,
   startLocalEngine,
@@ -29,7 +31,7 @@ import { ToastStack } from './components/Toast';
 import { TranslateView, type TranslationEntry } from './components/TranslateView';
 import { CHANNEL_LABEL } from './format';
 import { type I18nKey, useUiLang } from './i18n';
-import { loadSettings, saveSettings } from './store';
+import { hasSavedSettings, loadSettings, saveSettings } from './store';
 import type {
   DeployProgress,
   EnvSetupProgress,
@@ -39,6 +41,7 @@ import type {
   Settings,
   SystemInfo,
   ToastItem,
+  TranslateBackendConfig,
   UiLangPref,
   View,
 } from './types';
@@ -89,6 +92,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<TranslationEntry[]>([]);
   const [translateError, setTranslateError] = useState<string | null>(null);
+  const [backendTranslateCfg, setBackendTranslateCfg] = useState<TranslateBackendConfig | null>(null);
   const [playerReq, setPlayerReq] = useState<{ query: string; nonce: number } | null>(null);
   const translateInput = useRef<HTMLTextAreaElement | null>(null);
   const playerInput = useRef<HTMLInputElement | null>(null);
@@ -96,6 +100,8 @@ export function App() {
   const deployResetTimerRef = useRef<number | null>(null);
   const rpSeqRef = useRef(0);
   const rpSyncingRef = useRef(false);
+  const backendCfgReadyRef = useRef(false);
+  const backendSyncTimerRef = useRef<number | null>(null);
 
   const { lang: uiLang, t } = useUiLang(settings.uiLang, systemInfo?.resolvedUiLang);
 
@@ -130,19 +136,53 @@ export function App() {
   useEffect(() => {
     let alive = true;
     const initRpSeq = rpSeqRef.current;
+    const hadLocalSettings = hasSavedSettings();
     Promise.allSettled([
       getRustPlusState(),
       getLocalEngineStatus(),
       getLocalDeployProgress(),
       getEnvSetupProgress(),
       getSystemInfo(),
-    ]).then(([rpRes, engRes, dpRes, envRes, sysRes]) => {
+      getTranslateBackendConfig(),
+    ]).then(([rpRes, engRes, dpRes, envRes, sysRes, trCfgRes]) => {
       if (!alive) return;
       if (rpRes.status === 'fulfilled' && rpSeqRef.current === initRpSeq) {
         setRustplus(rpRes.value);
       }
       if (engRes.status === 'fulfilled') setEngine(engRes.value);
       if (sysRes.status === 'fulfilled') setSystemInfo(sysRes.value);
+      if (trCfgRes.status === 'fulfilled') {
+        const cfg = trCfgRes.value;
+        setBackendTranslateCfg(cfg);
+        if (!hadLocalSettings) {
+          setSettings((prev) => {
+            const next: Settings = {
+              ...prev,
+              tier: cfg.mode || prev.tier,
+              dsPolicy: cfg.dsPolicy || prev.dsPolicy,
+              customPolicy: cfg.customPolicy || prev.customPolicy,
+              gatewayUrl: cfg.gatewayUrl || prev.gatewayUrl,
+              routerThreshold: typeof cfg.routerThreshold === 'number' ? cfg.routerThreshold : prev.routerThreshold,
+              translatePrefs: {
+                ...prev.translatePrefs,
+                cloudEnabled: cfg.cloudEnabled,
+                style: cfg.prefs?.style || prev.translatePrefs.style,
+                rustSlang: cfg.prefs?.rustSlang ?? prev.translatePrefs.rustSlang,
+                preserveEntities: cfg.prefs?.preserveEntities ?? prev.translatePrefs.preserveEntities,
+                concise: cfg.prefs?.concise ?? prev.translatePrefs.concise,
+                temperature:
+                  typeof cfg.prefs?.temperature === 'number' ? cfg.prefs.temperature : prev.translatePrefs.temperature,
+                customGlossary: Array.isArray(cfg.prefs?.customGlossary)
+                  ? cfg.prefs.customGlossary
+                  : prev.translatePrefs.customGlossary,
+              },
+            };
+            saveSettings(next);
+            return next;
+          });
+        }
+      }
+      backendCfgReadyRef.current = true;
       if (envRes.status === 'fulfilled' && envRes.value) {
         let curEnv = envRes.value;
         const activeEnv =
@@ -227,8 +267,47 @@ export function App() {
       if (deployResetTimerRef.current !== null) {
         window.clearTimeout(deployResetTimerRef.current);
       }
+      if (backendSyncTimerRef.current !== null) {
+        window.clearTimeout(backendSyncTimerRef.current);
+      }
     };
   }, []);
+
+  // 监听翻译档位、路由策略、网关与偏好变化，防抖同步至后端（不触碰自定义 API URL/Model/Key）
+  useEffect(() => {
+    if (!backendCfgReadyRef.current) return;
+    if (backendSyncTimerRef.current !== null) {
+      window.clearTimeout(backendSyncTimerRef.current);
+    }
+    backendSyncTimerRef.current = window.setTimeout(() => {
+      backendSyncTimerRef.current = null;
+      void saveTranslateBackendConfig({
+        mode: settings.tier,
+        dsPolicy: settings.dsPolicy,
+        customPolicy: settings.customPolicy,
+        gatewayUrl: settings.gatewayUrl,
+        cloudEnabled: settings.translatePrefs.cloudEnabled,
+        routerThreshold: settings.routerThreshold,
+        prefs: {
+          style: settings.translatePrefs.style,
+          rustSlang: settings.translatePrefs.rustSlang,
+          preserveEntities: settings.translatePrefs.preserveEntities,
+          concise: settings.translatePrefs.concise,
+          temperature: settings.translatePrefs.temperature,
+          customGlossary: settings.translatePrefs.customGlossary,
+        },
+      })
+        .then((next) => setBackendTranslateCfg(next))
+        .catch(() => {});
+    }, 280);
+  }, [
+    settings.tier,
+    settings.dsPolicy,
+    settings.customPolicy,
+    settings.gatewayUrl,
+    settings.routerThreshold,
+    settings.translatePrefs,
+  ]);
 
   // 游戏时间本地推进（仅在已连接且可见时按昼夜总时长步进，未连接不触发重渲染）
   useEffect(() => {
@@ -463,6 +542,8 @@ export function App() {
             prefs: settings.translatePrefs,
             sourceLang: settings.sourceLang,
             bidirectionalZhEn: settings.bidirectionalZhEn,
+            dsPolicy: settings.dsPolicy,
+            customPolicy: settings.customPolicy,
           }
         );
         if (!res.ok) {
@@ -672,12 +753,14 @@ export function App() {
                 busy={busy}
                 translateError={translateError}
                 history={history}
+                backendTranslateCfg={backendTranslateCfg}
                 inputRef={translateInput}
                 t={t}
                 onTranslate={translate}
                 onClearTranslateError={() => setTranslateError(null)}
                 onSend={sendToChannel}
                 onUpdateSettings={updateSettings}
+                onBackendTranslateCfgChange={setBackendTranslateCfg}
                 onEngineChange={setEngine}
                 onDeployLocal={deployLocalModel}
                 onCancelLocalDeploy={cancelLocalModelDeploy}
@@ -690,6 +773,8 @@ export function App() {
                 active={view === 'bot'}
                 rustplus={rustplus}
                 engine={engine}
+                settings={settings}
+                backendTranslateCfg={backendTranslateCfg}
                 t={t}
                 onNotify={notify}
                 onGoRustPlus={() => setView('rustplus')}

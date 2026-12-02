@@ -8,6 +8,7 @@ mod rustplus_fcm;
 mod rustplus_proto;
 mod server;
 mod steam;
+mod translator;
 
 use game_watcher::GameWatcher;
 use local_engine::{resolve_default_data_dir, LocalEngineManager};
@@ -15,6 +16,7 @@ use rustplus::RustPlusManager;
 use rustplus_bot::{BotSignal, RustPlusBot};
 use rustplus_fcm::FcmPushManager;
 use server::AppState;
+use translator::TranslatorService;
 use std::io::Cursor;
 use std::sync::Arc;
 use tao::dpi::LogicalSize;
@@ -315,6 +317,7 @@ fn main() {
     let http = rustplus_fcm::build_http_client();
 
     let engine = LocalEngineManager::new(http.clone());
+    let translator = TranslatorService::new(http.clone(), engine.clone());
     let rustplus = RustPlusManager::new();
     let watcher = GameWatcher::new();
     let fcm = FcmPushManager::new(http.clone(), rustplus.clone());
@@ -322,12 +325,13 @@ fn main() {
 
     let (bot_tx, bot_rx) = tokio::sync::mpsc::unbounded_channel::<BotSignal>();
     rustplus.set_bot_sender(bot_tx);
-    let bot = RustPlusBot::new(rustplus.clone(), engine.clone());
+    let bot = RustPlusBot::new(rustplus.clone(), translator.clone());
     bot.spawn_background(&runtime, bot_rx);
 
     let app_state = Arc::new(AppState {
         http,
         engine: engine.clone(),
+        translator,
         rustplus: rustplus.clone(),
         watcher: watcher.clone(),
         fcm: fcm.clone(),

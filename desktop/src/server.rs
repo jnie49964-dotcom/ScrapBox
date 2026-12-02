@@ -4,6 +4,9 @@ use crate::rustplus::{CredentialPatch, RustPlusManager};
 use crate::rustplus_bot::{BotConfig, RustPlusBot};
 use crate::rustplus_fcm::FcmPushManager;
 use crate::steam;
+use crate::translator::{
+    CustomApiTestRequest, TranslateConfigPatch, TranslatorService, UnifiedTranslateRequest,
+};
 use bytes::Bytes;
 use http::header::{
     HeaderMap, HeaderName, HeaderValue, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
@@ -29,6 +32,7 @@ mod embedded_assets {
 pub struct AppState {
     pub http: reqwest::Client,
     pub engine: LocalEngineManager,
+    pub translator: TranslatorService,
     pub rustplus: RustPlusManager,
     pub watcher: GameWatcher,
     pub fcm: FcmPushManager,
@@ -458,6 +462,11 @@ async fn handle_request(
             return Ok(apply_cors(resp, origin.as_deref()));
         }
 
+        if let Some(sub) = path.strip_prefix("/api/translate") {
+            let resp = handle_translate(method, sub, body_json, &state.translator).await;
+            return Ok(apply_cors(resp, origin.as_deref()));
+        }
+
         if let Some(sub) = path.strip_prefix("/api/rustplus") {
             let resp = handle_rustplus(
                 method,
@@ -589,6 +598,48 @@ async fn handle_local_engine(
             }
         }
         (Method::DELETE, "/model") => json_response(StatusCode::OK, &mgr.remove_model().await),
+        _ => error_json(StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
+async fn handle_translate(
+    method: Method,
+    sub: &str,
+    body: serde_json::Value,
+    translator: &TranslatorService,
+) -> Response<Full<Bytes>> {
+    match (method, sub) {
+        (Method::GET, "/config") => json_response(StatusCode::OK, &translator.get_public_config()),
+        (Method::POST, "/config") => {
+            let patch: TranslateConfigPatch = serde_json::from_value(body).unwrap_or_default();
+            match translator.update_config(patch) {
+                Ok(cfg) => json_response(StatusCode::OK, &cfg),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        (Method::POST, "/test-custom") => {
+            let req: CustomApiTestRequest = serde_json::from_value(body).unwrap_or_default();
+            let res = translator.test_custom_api(req).await;
+            let status = if res.ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            json_response(status, &res)
+        }
+        (Method::POST, "" | "/") => {
+            let req: UnifiedTranslateRequest = match serde_json::from_value(body) {
+                Ok(v) => v,
+                Err(_) => return error_json(StatusCode::BAD_REQUEST, "无效的翻译请求格式"),
+            };
+            let res = translator.translate(req).await;
+            let status = if res.ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            json_response(status, &res)
+        }
         _ => error_json(StatusCode::NOT_FOUND, "not_found"),
     }
 }

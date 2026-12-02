@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import {
   clearRustPlusBotLogs,
   getRustPlusBotStatus,
@@ -13,8 +13,10 @@ import type {
   LocalEngineStatus,
   RustPlusState,
   SendChannel,
+  Settings,
   SourceLang,
   TargetLang,
+  TranslateBackendConfig,
 } from '../types';
 import { Icon } from './Icon';
 import { Segmented } from './Segmented';
@@ -25,6 +27,8 @@ interface BotViewProps {
   active: boolean;
   rustplus: RustPlusState;
   engine: LocalEngineStatus | null;
+  settings: Settings;
+  backendTranslateCfg: TranslateBackendConfig | null;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   onNotify: Notify;
   onGoRustPlus: () => void;
@@ -42,14 +46,6 @@ const MSG_PREFIX_PRESETS = [
   { label: '[ScrapBox]', value: '[ScrapBox]' },
   { label: '[战报]', value: '[战报]' },
   { label: '无前缀', value: '' },
-];
-
-const CAT_TABS = [
-  { id: 'all', label: '全部' },
-  { id: 'boom', label: '爆破抄家' },
-  { id: 'weapon', label: '武器装备' },
-  { id: 'resource', label: '资源燃料' },
-  { id: 'base', label: '建筑科技' },
 ];
 
 const DIR_LABEL: Record<string, string> = {
@@ -80,16 +76,75 @@ function normalizeBotConfig(raw: BotConfig): BotConfig {
   };
 }
 
-export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }: BotViewProps) {
+/** 根据当前三档翻译引擎状态生成游戏内自动翻译的状态标签与说明 */
+function describeBotTranslateEngine(
+  settings: Settings,
+  engine: LocalEngineStatus | null,
+  backendCfg: TranslateBackendConfig | null
+): { tagCls: string; tagText: string; hint: string } {
+  const localOn = Boolean(engine?.running);
+  if (settings.tier === 'local') {
+    return {
+      tagCls: localOn ? 'tag-ok' : 'tag-warn',
+      tagText: '独立本地（100% 离线）',
+      hint: localOn
+        ? '本机模型运行中，收到非目标语言消息自动将译文发回游戏'
+        : '当前为独立本地模式，请先在左下角开启「本机翻译模型」',
+    };
+  }
+  if (settings.tier === 'custom') {
+    const modelName = backendCfg?.customModel?.trim() || '未指定模型';
+    const hasKey = Boolean(backendCfg?.hasCustomApiKey);
+    const smart = settings.customPolicy === 'smart';
+    if (!hasKey && (!smart || !localOn)) {
+      return {
+        tagCls: 'tag-warn',
+        tagText: `自定义 API · ${modelName}`,
+        hint: '尚未配置自定义 API Key，请前往翻译页「自定义 API 配置」填写并保存',
+      };
+    }
+    return {
+      tagCls: 'tag-ok',
+      tagText: `自定义 API · ${modelName}`,
+      hint: smart
+        ? '本机优先 + 难句自填 API 精译，收到非目标语言消息自动将译文发回游戏'
+        : '全程直连自定义 API，收到非目标语言消息自动将译文发回游戏',
+    };
+  }
+  const cloudOn = settings.translatePrefs.cloudEnabled;
+  const isAlwaysDs = settings.dsPolicy === 'always';
+  const policyText = isAlwaysDs ? '全程 DS' : '智能路由';
+  const ready = isAlwaysDs ? cloudOn : localOn || cloudOn;
+  return {
+    tagCls: ready ? 'tag-ok' : 'tag-warn',
+    tagText: `DS API 优化（${policyText}）`,
+    hint: isAlwaysDs
+      ? cloudOn
+        ? '全程使用官方 DeepSeek API 自动翻译游戏内消息并回发'
+        : 'DS API 翻译已关闭，请在翻译页重新开启'
+      : localOn
+        ? '本机模型毫秒响应，难句自动交由官方 DeepSeek API 精译'
+        : cloudOn
+          ? '本机模型未开启，当前将由官方 DeepSeek API 承接自动翻译'
+          : '本机模型与 DS API 均未启用，请至少开启其中一项',
+  };
+}
+
+export function BotView({
+  active,
+  rustplus,
+  engine,
+  settings,
+  backendTranslateCfg,
+  t,
+  onNotify,
+  onGoRustPlus,
+}: BotViewProps) {
   const [status, setStatus] = useState<BotStatusResponse | null>(null);
   const [config, setConfig] = useState<BotConfig | null>(null);
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
   const [customSend, setCustomSend] = useState('');
-  const [itemCat, setItemCat] = useState('all');
-  const [itemSearch, setItemSearch] = useState('');
-  const [customItemInput, setCustomItemInput] = useState('');
-  const [customLabelInput, setCustomLabelInput] = useState('');
   const saveTimer = useRef<number | null>(null);
   const saveSeqRef = useRef(0);
   const focusedFieldRef = useRef<string | null>(null);
@@ -198,48 +253,7 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
     persistConfig({ ...config, chatTranslate: { ...config.chatTranslate, ...patch } }, immediate);
   };
 
-  const toggleWatchedItem = (itemId: number) => {
-    if (!config) return;
-    const exists = config.watchedItemIds.includes(itemId);
-    const nextIds = exists
-      ? config.watchedItemIds.filter((id) => id !== itemId)
-      : [...config.watchedItemIds, itemId];
-    persistConfig({ ...config, watchedItemIds: nextIds }, true);
-  };
-
-  const addCustomWatched = (e: Event) => {
-    e.preventDefault();
-    if (!config) return;
-    const raw = customItemInput.trim();
-    if (!raw) return;
-    const numericId = /^-?\d+$/.test(raw) ? Number.parseInt(raw, 10) : undefined;
-    const label = customLabelInput.trim() || raw;
-    const entry = {
-      itemId: Number.isFinite(numericId) ? numericId : undefined,
-      keyword: Number.isFinite(numericId) ? '' : raw,
-      label,
-    };
-    const nextList = [
-      ...config.customWatchedItems.filter(
-        (x) => !(entry.itemId !== undefined ? x.itemId === entry.itemId : x.keyword === entry.keyword)
-      ),
-      entry,
-    ].slice(0, 30);
-    persistConfig({ ...config, customWatchedItems: nextList }, true);
-    setCustomItemInput('');
-    setCustomLabelInput('');
-    onNotify(`已添加监控物品：${label}`, 'success');
-  };
-
-  const removeCustomWatched = (idx: number) => {
-    if (!config) return;
-    persistConfig(
-      { ...config, customWatchedItems: config.customWatchedItems.filter((_, i) => i !== idx) },
-      true
-    );
-  };
-
-  const runTestSend = async (kind: 'server' | 'time' | 'events' | 'team' | 'custom', msg?: string) => {
+  const runTestSend = async (kind: 'server' | 'time' | 'team' | 'custom', msg?: string) => {
     if (testBusy) return;
     if (!rustplus.connected) {
       onNotify('请先在 Rust+ 页面连接游戏服务器', 'warn');
@@ -272,50 +286,20 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
     }
   };
 
-  const filteredCatalog = useMemo(() => {
-    const list = status?.itemCatalog || [];
-    const q = itemSearch.trim().toLowerCase();
-    return list.filter((it) => {
-      if (itemCat !== 'all' && it.category !== itemCat) return false;
-      if (!q) return true;
-      return (
-        it.nameZh.toLowerCase().includes(q) ||
-        it.nameEn.toLowerCase().includes(q) ||
-        it.shortname.toLowerCase().includes(q) ||
-        String(it.itemId).includes(q) ||
-        it.aliases.some((a) => a.toLowerCase().includes(q))
-      );
-    });
-  }, [itemCat, itemSearch, status?.itemCatalog]);
-
-  const matchedLiveOffers = useMemo(() => {
-    const shops = status?.liveVending || [];
-    const out: Array<{ shopName: string; grid: string; offer: BotStatusResponse['liveVending'][0]['offers'][0] }> = [];
-    for (const s of shops) {
-      for (const o of s.offers) {
-        if (o.amountInStock <= 0) continue;
-        if (o.watched || (itemSearch.trim() && o.itemName.toLowerCase().includes(itemSearch.trim().toLowerCase()))) {
-          out.push({ shopName: s.name, grid: s.grid, offer: o });
-        }
-      }
-    }
-    return out.slice(0, 12);
-  }, [itemSearch, status?.liveVending]);
-
   if (!config) {
     return (
       <div class="page page-scroll">
         <div class="empty">
           <span class="spinner" />
-          <span>正在加载战局播报引擎…</span>
+          <span>正在加载播报与指令引擎…</span>
         </div>
       </div>
     );
   }
 
   const p = config.commandPrefix || '!';
-  const previewLine = `${config.messagePrefix ? `${config.messagePrefix} ` : ''}货船已刷新 · 位置 [M22]`;
-  const totalWatched = config.watchedItemIds.length + config.customWatchedItems.length;
+  const previewLine = `${config.messagePrefix ? `${config.messagePrefix} ` : ''}队友已上线 · 位置 [M22]`;
+  const trEngineInfo = describeBotTranslateEngine(settings, engine, backendTranslateCfg);
 
   return (
     <div class="page page-scroll bot-page">
@@ -464,9 +448,6 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
             <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('time')}>
               发昼夜倒计时
             </button>
-            <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('events')}>
-              发刷新事件
-            </button>
             <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('team')}>
               发队友动态
             </button>
@@ -560,30 +541,6 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
 
             <div class="bot-cmd-row">
               <div class="bot-cmd-meta">
-                <b>活跃刷新事件</b>
-                <small>回复当前地图上的货船、武装直升机、CH47 与密码箱坐标</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.eventsAlias}
-                  onFocus={() => handleFieldFocus('eventsAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ eventsAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.eventsEnabled}
-                  onChange={(e) => patchCommands({ eventsEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
                 <b>队友在线 / 死亡 / 挂机</b>
                 <small>一键总览在线人数、阵亡、挂机及队友位置网格</small>
               </div>
@@ -602,30 +559,6 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
                   class="switch"
                   checked={config.commands.teamEnabled}
                   onChange={(e) => patchCommands({ teamEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>全图售卖机搜货</b>
-                <small>发送 <code>{p}{config.commands.shopAlias} 硫磺</code> 搜索现货价格与坐标</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.shopAlias}
-                  onFocus={() => handleFieldFocus('shopAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ shopAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.shopEnabled}
-                  onChange={(e) => patchCommands({ shopEnabled: (e.target as HTMLInputElement).checked }, true)}
                 />
               </div>
             </div>
@@ -682,12 +615,11 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
           <div class="bot-subbox">
             <label class="toggle-row">
               <div>
-                <span>{t('bot.chatTrTitle')}</span>
-                <small>
-                  {engine?.running
-                    ? '本机模型运行中，收到非目标语言消息自动将译文发回游戏'
-                    : '需要底部「本机翻译模型」处于已开启状态'}
-                </small>
+                <span class="bot-tr-title-row">
+                  <span>{t('bot.chatTrTitle')}</span>
+                  <span class={`tag ${trEngineInfo.tagCls}`}>{trEngineInfo.tagText}</span>
+                </span>
+                <small>{trEngineInfo.hint}</small>
               </div>
               <input
                 type="checkbox"
@@ -770,7 +702,7 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
           </div>
         </section>
 
-        {/* 右栏：世界刷新与队友动态播报 */}
+        {/* 右栏：队友动态自动播报 */}
         <section class="card bot-card bot-stagger" style="--stagger-i:2">
           <header class="card-head">
             <h3 class="head-with-icon">
@@ -779,85 +711,7 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
             </h3>
             <span class="tag">8秒同步 · 60秒防刷屏</span>
           </header>
-          <p class="muted">首次连接自动记录当前地图基线避免刷屏，只对新刷新与状态变化进行播报。</p>
-
-          <div class="bot-alert-group">
-            <span class="pref-label">地图与世界刷新</span>
-            <div class="toggle-list">
-              <label class="toggle-row">
-                <div>
-                  <span>货船 (Cargo Ship)</span>
-                  <small>货船出现时播报初始坐标</small>
-                </div>
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.alerts.cargo}
-                  onChange={(e) => patchAlerts({ cargo: (e.target as HTMLInputElement).checked })}
-                />
-              </label>
-              <label class="toggle-row">
-                <div>
-                  <span>武装直升机 (Patrol Heli)</span>
-                  <small>武直刷新进入地图时播报坐标</small>
-                </div>
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.alerts.heli}
-                  onChange={(e) => patchAlerts({ heli: (e.target as HTMLInputElement).checked })}
-                />
-              </label>
-              <label class="toggle-row">
-                <div>
-                  <span>运输直升机 (CH47)</span>
-                  <small>CH47 巡航投箱载具出现提醒</small>
-                </div>
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.alerts.ch47}
-                  onChange={(e) => patchAlerts({ ch47: (e.target as HTMLInputElement).checked })}
-                />
-              </label>
-              <label class="toggle-row">
-                <div>
-                  <span>密码箱 (Locked Crate)</span>
-                  <small>新密码箱出现或空投落点播报</small>
-                </div>
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.alerts.crateDrop}
-                  onChange={(e) => patchAlerts({ crateDrop: (e.target as HTMLInputElement).checked })}
-                />
-              </label>
-              <label class="toggle-row">
-                <div>
-                  <span>爆炸 / 击落事件</span>
-                  <small>武直/坦克被击落或地图爆炸标记</small>
-                </div>
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.alerts.explosion}
-                  onChange={(e) => patchAlerts({ explosion: (e.target as HTMLInputElement).checked })}
-                />
-              </label>
-              <label class="toggle-row">
-                <div>
-                  <span>新售卖机上线</span>
-                  <small>地图新开售卖机时播报坐标与在售物品概览</small>
-                </div>
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.alerts.vendingNew}
-                  onChange={(e) => patchAlerts({ vendingNew: (e.target as HTMLInputElement).checked })}
-                />
-              </label>
-            </div>
-          </div>
+          <p class="muted">首次连接自动建立小队基线避免刷屏，只对上线、阵亡与挂机状态变化实时播报。</p>
 
           <div class="bot-alert-group">
             <span class="pref-label">队友状态提醒</span>
@@ -943,152 +797,8 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
         </section>
       </div>
 
-      {/* 通栏：售卖机具体物品监控 */}
-      <section class="card bot-card bot-stagger" style="--stagger-i:3">
-        <header class="card-head">
-          <h3 class="head-with-icon">
-            <Icon name="shoppingBag" size={16} />
-            {t('bot.vendingTitle')}
-          </h3>
-          <div class="bot-vending-head-right">
-            <span class="tag tag-ok">已关注 {totalWatched} 项</span>
-            <input
-              type="checkbox"
-              class="switch"
-              checked={config.alerts.vendingWatchedItems}
-              onChange={(e) => patchAlerts({ vendingWatchedItems: (e.target as HTMLInputElement).checked })}
-            />
-          </div>
-        </header>
-        <p class="muted">
-          勾选你想盯防的具体物品（使用游戏真实 ItemID 精准匹配）；当任意售卖机新上架或从零补货时自动播报价格与位置。
-        </p>
-
-        <div class="bot-catalog-bar">
-          <div class="bot-cat-tabs">
-            {CAT_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                class={`chip ${itemCat === tab.id ? 'is-selected' : ''}`}
-                onClick={() => setItemCat(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-          <div class="dossier-search bot-item-search">
-            <Icon name="search" size={14} />
-            <input
-              type="text"
-              value={itemSearch}
-              placeholder="搜索中文/英文/别名（如 硫磺、c4、炮台、ak）…"
-              onInput={(e) => setItemSearch((e.target as HTMLInputElement).value)}
-            />
-            {itemSearch && (
-              <button type="button" class="icon-btn" onClick={() => setItemSearch('')}>
-                <Icon name="close" size={13} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div class="bot-item-wall">
-          {filteredCatalog.map((item) => {
-            const selected = config.watchedItemIds.includes(item.itemId);
-            return (
-              <button
-                key={item.itemId}
-                type="button"
-                class={`bot-item-chip ${selected ? 'is-on' : ''}`}
-                title={`${item.nameEn} (${item.shortname}) · ID: ${item.itemId}`}
-                onClick={() => toggleWatchedItem(item.itemId)}
-              >
-                {selected && <Icon name="check" size={12} />}
-                <span>{item.nameZh}</span>
-                <small>{item.shortname}</small>
-              </button>
-            );
-          })}
-        </div>
-
-        <form class="bot-custom-item-form" onSubmit={addCustomWatched}>
-          <input
-            type="text"
-            class="input input-sm"
-            value={customItemInput}
-            placeholder="自定义 Rust ItemID（如 -1581843485）或关键词/店名"
-            onInput={(e) => setCustomItemInput((e.target as HTMLInputElement).value)}
-          />
-          <input
-            type="text"
-            class="input input-sm"
-            value={customLabelInput}
-            placeholder="显示别名（选填）"
-            onInput={(e) => setCustomLabelInput((e.target as HTMLInputElement).value)}
-          />
-          <button type="submit" class="btn btn-ghost btn-sm" disabled={!customItemInput.trim()}>
-            <Icon name="plus" size={14} />
-            添加监控
-          </button>
-        </form>
-
-        {config.customWatchedItems.length > 0 && (
-          <div class="glossary-chips">
-            {config.customWatchedItems.map((c, idx) => (
-              <span key={`${c.itemId ?? c.keyword}-${idx}`} class="glossary-chip">
-                <span>
-                  <b>{c.label}</b> ({c.itemId !== undefined ? `ID:${c.itemId}` : `词:${c.keyword}`})
-                </span>
-                <button type="button" onClick={() => removeCustomWatched(idx)}>
-                  <Icon name="close" size={12} />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-
-        {rustplus.connected && (
-          <div class="bot-live-vending">
-            <div class="bot-live-head">
-              <span>当前服务器匹配货架（全图共 {status?.liveVending.length ?? 0} 家售卖机）</span>
-              <span class="muted">输入 {p}{config.commands.shopAlias} 物品名 也可随时在游戏内查价</span>
-            </div>
-            {matchedLiveOffers.length > 0 ? (
-              <div class="bot-offer-list">
-                {matchedLiveOffers.map((row, idx) => (
-                  <div key={`${row.grid}-${row.offer.itemId}-${idx}`} class="bot-offer-row">
-                    <span class="grid-tag">{row.grid}</span>
-                    <b class="bot-offer-shop">{row.shopName}</b>
-                    <span class="bot-offer-detail">
-                      {row.offer.itemName} ×{row.offer.quantity} = <b>{row.offer.costPerItem}</b> {row.offer.currencyName}
-                    </span>
-                    <span class="tag">库存 {row.offer.amountInStock}</span>
-                    <button
-                      type="button"
-                      class="btn btn-ghost btn-sm"
-                      disabled={testBusy}
-                      onClick={() =>
-                        runTestSend(
-                          'custom',
-                          `[${row.grid}] ${row.shopName}: ${row.offer.itemName}x${row.offer.quantity}=${row.offer.costPerItem}${row.offer.currencyName}(余${row.offer.amountInStock})`
-                        )
-                      }
-                    >
-                      发到游戏
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p class="muted">当前在售售卖机中暂无命中关注列表的库存，或等待下一轮 8 秒同步。</p>
-            )}
-          </div>
-        )}
-      </section>
-
       {/* 通栏：实时运行动态与日志流 */}
-      <section class="card bot-card bot-stagger" style="--stagger-i:4">
+      <section class="card bot-card bot-stagger" style="--stagger-i:3">
         <header class="card-head">
           <h3 class="head-with-icon">
             <Icon name="activity" size={16} />
@@ -1117,8 +827,8 @@ export function BotView({ active, rustplus, engine, t, onNotify, onGoRustPlus }:
         ) : (
           <div class="bot-log-empty">
             <p>
-              <b>为什么之前开启后没有往游戏发消息？</b> 「开启」仅代表启动本机 AI 翻译推理引擎待命；只有当您在<strong>已连接 Rust+ 的游戏内聊天栏</strong>发送如{' '}
-              <code>{p}{config.commands.serverAlias}</code>、<code>{p}{config.commands.shopAlias} 硫磺</code>，或在地图发生新事件 / 点击上方「立即发服况」时，ScrapBox 才会往游戏发送并在这里记录每一步动态。
+              <b>使用说明：</b> 底部「开启」代表启动本机 AI 翻译推理引擎待命；当您在<strong>已连接 Rust+ 的游戏内聊天栏</strong>发送如{' '}
+              <code>{p}{config.commands.serverAlias}</code>、<code>{p}{config.commands.teamAlias}</code>、<code>{p}{config.commands.translateAlias}</code>，或有队友动态变化 / 点击上方「立即发服况」时，ScrapBox 会往游戏发送并在这里记录每一步动态。
             </p>
           </div>
         )}

@@ -8,18 +8,24 @@ import {
   reconnectGatewaySession,
   removeLocalModel,
   restartLocalEngine,
+  saveTranslateBackendConfig,
+  testCustomApiConnection,
 } from '../api';
 import { CHANNEL_LABEL, LANG_LABEL, ROUTE_LABEL, SOURCE_LANG_LABEL, TIER_INFO, formatTime } from '../format';
 import type { I18nKey } from '../i18n';
 import { DEFAULT_TRANSLATE_PREFS } from '../store';
 import type {
+  CustomApiPolicy,
+  CustomApiTestResult,
   DeployProgress,
+  DsRoutePolicy,
   GatewayStatus,
   LocalEngineStatus,
   SendChannel,
   Settings,
   SourceLang,
   TargetLang,
+  TranslateBackendConfig,
   TranslatePrefs,
   TranslateResult,
   TranslateStyle,
@@ -65,6 +71,24 @@ const STYLE_OPTIONS: Array<{ value: TranslateStyle; label: string }> = [
   { value: 'polite', label: '礼貌交流' },
 ];
 
+const DS_POLICY_OPTIONS: Array<{ value: DsRoutePolicy; label: string }> = [
+  { value: 'smart', label: '智能路由（本机优先 + 难句 DS 精译）' },
+  { value: 'always', label: '全程官方 DS API' },
+];
+
+const CUSTOM_POLICY_OPTIONS: Array<{ value: CustomApiPolicy; label: string }> = [
+  { value: 'always', label: '全程自定义 API' },
+  { value: 'smart', label: '本机优先 + 难句自填优化' },
+];
+
+const CUSTOM_API_PRESETS: Array<{ label: string; baseUrl: string; model: string }> = [
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat' },
+  { label: '本机 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+];
+
 const PHRASES = ['门口有人蹲', '我被抄家了，快回来', '需要支援', '别开门', '一起去大油井', '我先下线了'];
 
 function formatUptime(sec: number): string {
@@ -103,12 +127,14 @@ interface TranslateViewProps {
   busy: boolean;
   translateError: string | null;
   history: TranslationEntry[];
+  backendTranslateCfg: TranslateBackendConfig | null;
   inputRef?: { current: HTMLTextAreaElement | null };
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   onTranslate: (text: string) => Promise<TranslationEntry | null>;
   onClearTranslateError: () => void;
   onSend: (entry: TranslationEntry, channelOverride?: SendChannel) => Promise<SendChannel | null>;
   onUpdateSettings: (patch: Partial<Settings>) => void;
+  onBackendTranslateCfgChange: (next: TranslateBackendConfig) => void;
   onEngineChange: (next: LocalEngineStatus) => void;
   onDeployLocal: () => Promise<void>;
   onCancelLocalDeploy: () => Promise<void>;
@@ -125,12 +151,14 @@ export function TranslateView(props: TranslateViewProps) {
     busy,
     translateError,
     history,
+    backendTranslateCfg,
     inputRef,
     t,
     onTranslate,
     onClearTranslateError,
     onSend,
     onUpdateSettings,
+    onBackendTranslateCfgChange,
     onDeployLocal,
     onToggleLocalEngine,
     onNotify,
@@ -141,6 +169,13 @@ export function TranslateView(props: TranslateViewProps) {
   const [queueTick, setQueueTick] = useState(0);
   const lastDir = useRef(`${settings.bidirectionalZhEn}:${settings.sourceLang}->${settings.targetLang}`);
   const pendingTranslateRef = useRef<string | null>(null);
+  const customApiCardRef = useRef<HTMLElement | null>(null);
+  const customApiKeyInputRef = useRef<HTMLInputElement | null>(null);
+
+  const focusCustomApi = () => {
+    customApiCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => customApiKeyInputRef.current?.focus(), 220);
+  };
 
   const run = async (t = text): Promise<TranslationEntry | null> => {
     if (!t.trim() || busy) return null;
@@ -491,20 +526,27 @@ export function TranslateView(props: TranslateViewProps) {
                         开启本机模型
                       </button>
                     ) : null)}
-                  {translateError.includes('服务器云端翻译已关闭') && (
-                    <button
-                      type="button"
-                      class="btn btn-primary btn-sm"
-                      onClick={() => {
-                        onUpdateSettings({ translatePrefs: { ...settings.translatePrefs, cloudEnabled: true } });
-                        onClearTranslateError();
-                        onNotify('已重新开启服务器云端翻译', 'success');
-                      }}
-                    >
-                      <Icon name="power" size={13} />
-                      开启服务器翻译
+                  {(translateError.includes('API Key') || translateError.includes('自定义 API')) && (
+                    <button type="button" class="btn btn-primary btn-sm" onClick={focusCustomApi}>
+                      <Icon name="wand" size={13} />
+                      前往填写 API
                     </button>
                   )}
+                  {(translateError.includes('DS API') || translateError.includes('服务器云端翻译')) &&
+                    translateError.includes('关闭') && (
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        onClick={() => {
+                          onUpdateSettings({ translatePrefs: { ...settings.translatePrefs, cloudEnabled: true } });
+                          onClearTranslateError();
+                          onNotify('已重新开启 DS API 翻译', 'success');
+                        }}
+                      >
+                        <Icon name="power" size={13} />
+                        开启 DS API 翻译
+                      </button>
+                    )}
                   <button type="button" class="btn btn-ghost btn-sm" onClick={() => run()}>
                     <Icon name="refresh" size={13} />
                     重试
@@ -615,8 +657,19 @@ export function TranslateView(props: TranslateViewProps) {
 
         <div class="grid-2 tr-cards-row">
           <ServerTranslateCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
-          <TranslatePrefsCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
+          <CustomApiCard
+            settings={settings}
+            backendCfg={backendTranslateCfg}
+            cardRef={customApiCardRef}
+            keyInputRef={customApiKeyInputRef}
+            t={t}
+            onUpdateSettings={onUpdateSettings}
+            onBackendCfgChange={onBackendTranslateCfgChange}
+            onNotify={onNotify}
+          />
         </div>
+
+        <TranslatePrefsCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
       </div>
     </div>
   );
@@ -717,7 +770,7 @@ function ServerTranslateCard({
           : { cls: '', text: '检测中…' };
 
   return (
-    <section class="card server-ctrl-card tr-card-equal">
+    <section class={`card server-ctrl-card tr-card-equal ${settings.tier === 'hybrid' ? 'is-mode-active' : ''}`}>
       <header class="card-head">
         <h3 class="head-with-icon">
           <Icon name="server" size={16} />
@@ -726,8 +779,24 @@ function ServerTranslateCard({
         <span class={`tag ${badge.cls}`}>{badge.text}</span>
       </header>
 
+      <div class="pref-block">
+        <span class="pref-label">DS API 路由策略</span>
+        <Segmented
+          size="sm"
+          label="DS API 路由策略"
+          value={settings.dsPolicy}
+          onChange={(dsPolicy: DsRoutePolicy) => onUpdateSettings({ dsPolicy })}
+          options={DS_POLICY_OPTIONS}
+        />
+      </div>
+
       <p class="muted">
-        当前节点 <code class="gw-host">{hostLabel}</code> · {prefs.cloudEnabled ? '难句与「仅云端」模式将通过中转服务器在线翻译' : '已关闭在线翻译请求'}
+        当前节点 <code class="gw-host">{hostLabel}</code> ·{' '}
+        {prefs.cloudEnabled
+          ? settings.dsPolicy === 'always'
+            ? '所有句子直连官方 DeepSeek API 网关翻译'
+            : '本机模型毫秒响应，难句自动交由官方 DeepSeek API 精译'
+          : '已关闭在线翻译请求'}
       </p>
 
       <div class="mini-stats">
@@ -801,6 +870,261 @@ function ServerTranslateCard({
   );
 }
 
+function CustomApiCard({
+  settings,
+  backendCfg,
+  cardRef,
+  keyInputRef,
+  t,
+  onUpdateSettings,
+  onBackendCfgChange,
+  onNotify,
+}: {
+  settings: Settings;
+  backendCfg: TranslateBackendConfig | null;
+  cardRef: { current: HTMLElement | null };
+  keyInputRef: { current: HTMLInputElement | null };
+  t: TranslateViewProps['t'];
+  onUpdateSettings: TranslateViewProps['onUpdateSettings'];
+  onBackendCfgChange: TranslateViewProps['onBackendTranslateCfgChange'];
+  onNotify: Notify;
+}) {
+  const [baseUrl, setBaseUrl] = useState(backendCfg?.customBaseUrl || '');
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState(backendCfg?.customModel || '');
+  const [showKey, setShowKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [testResult, setTestResult] = useState<CustomApiTestResult | null>(null);
+  const lastSyncedRef = useRef<{ baseUrl: string; model: string } | null>(null);
+
+  useEffect(() => {
+    if (!backendCfg) return;
+    const nextBase = backendCfg.customBaseUrl || '';
+    const nextModel = backendCfg.customModel || '';
+    if (!lastSyncedRef.current) {
+      setBaseUrl(nextBase);
+      setModel(nextModel);
+      lastSyncedRef.current = { baseUrl: nextBase, model: nextModel };
+      return;
+    }
+    setBaseUrl((prev) => (prev === lastSyncedRef.current?.baseUrl ? nextBase : prev));
+    setModel((prev) => (prev === lastSyncedRef.current?.model ? nextModel : prev));
+    lastSyncedRef.current = { baseUrl: nextBase, model: nextModel };
+  }, [backendCfg?.customBaseUrl, backendCfg?.customModel]);
+
+  const applyPreset = (preset: { label: string; baseUrl: string; model: string }) => {
+    setBaseUrl(preset.baseUrl);
+    setModel(preset.model);
+    setTestResult(null);
+  };
+
+  const handleSave = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const saved = await saveTranslateBackendConfig({
+        customBaseUrl: baseUrl.trim(),
+        customModel: model.trim(),
+        ...(apiKey.trim() ? { customApiKey: apiKey.trim() } : {}),
+      });
+      lastSyncedRef.current = { baseUrl: saved.customBaseUrl || '', model: saved.customModel || '' };
+      setBaseUrl(saved.customBaseUrl || '');
+      setModel(saved.customModel || '');
+      setApiKey('');
+      onBackendCfgChange(saved);
+      onNotify('自定义 API 配置已加密保存', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '保存自定义 API 配置失败', 'warn');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTest = async () => {
+    if (busy) return;
+    setBusy(true);
+    setTestResult(null);
+    try {
+      const res = await testCustomApiConnection({
+        baseUrl: baseUrl.trim() || undefined,
+        apiKey: apiKey.trim() || undefined,
+        model: model.trim() || undefined,
+      });
+      setTestResult(res);
+      if (res.ok) {
+        onNotify(`自定义 API 连通正常 (${res.latencyMs}ms)`, 'success');
+      } else {
+        onNotify(res.error || '自定义 API 测试失败', 'warn');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '自定义 API 测试失败';
+      setTestResult({
+        ok: false,
+        endpoint: baseUrl.trim(),
+        model: model.trim(),
+        translatedText: '',
+        latencyMs: 0,
+        error: msg,
+      });
+      onNotify(msg, 'warn');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearKey = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const saved = await saveTranslateBackendConfig({ clearCustomApiKey: true });
+      setApiKey('');
+      setTestResult(null);
+      onBackendCfgChange(saved);
+      onNotify('已清除本地保存的自定义 API 密钥', 'info');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '清除密钥失败', 'warn');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hasSavedKey = Boolean(backendCfg?.hasCustomApiKey);
+  const keyPlaceholder = hasSavedKey
+    ? `已加密保存 ${backendCfg?.maskedCustomApiKey || '••••'}，留空保持不变`
+    : '输入 sk-... 或 OpenAI 兼容接口密钥';
+
+  return (
+    <section
+      ref={cardRef}
+      class={`card custom-api-card tr-card-equal ${settings.tier === 'custom' ? 'is-mode-active' : ''}`}
+    >
+      <header class="card-head">
+        <h3 class="head-with-icon">
+          <Icon name="wand" size={16} />
+          {t('tr.customApiTitle')}
+        </h3>
+        <span class={`tag ${hasSavedKey ? 'tag-ok' : 'tag-warn'}`}>{hasSavedKey ? '已加密保存' : '未配置密钥'}</span>
+      </header>
+
+      <div class="custom-api-presets">
+        {CUSTOM_API_PRESETS.map((preset) => {
+          const isSelected =
+            baseUrl.trim().replace(/\/+$/, '') === preset.baseUrl && model.trim() === preset.model;
+          return (
+            <button
+              key={preset.label}
+              type="button"
+              class={`chip ${isSelected ? 'is-selected' : ''}`}
+              onClick={() => applyPreset(preset)}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div class="custom-api-fields">
+        <label class="pref-block">
+          <span class="pref-label">Base URL</span>
+          <input
+            type="url"
+            class="input input-sm"
+            placeholder="https://api.deepseek.com/v1"
+            value={baseUrl}
+            onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)}
+          />
+        </label>
+
+        <div class="pref-split">
+          <label class="pref-block">
+            <span class="pref-label">API Key</span>
+            <div class="api-key-wrap">
+              <input
+                ref={keyInputRef}
+                type={showKey ? 'text' : 'password'}
+                class="input input-sm"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onInput={(e) => setApiKey((e.target as HTMLInputElement).value)}
+              />
+              <button
+                type="button"
+                class="link-btn api-key-toggle"
+                onClick={() => setShowKey((v) => !v)}
+              >
+                {showKey ? '隐藏' : '显示'}
+              </button>
+            </div>
+          </label>
+
+          <label class="pref-block">
+            <span class="pref-label">Model 名称</span>
+            <input
+              type="text"
+              class="input input-sm"
+              placeholder="deepseek-chat"
+              value={model}
+              onInput={(e) => setModel((e.target as HTMLInputElement).value)}
+            />
+          </label>
+        </div>
+
+        <div class="pref-block">
+          <span class="pref-label">自定义路由策略</span>
+          <Segmented
+            size="sm"
+            label="自定义路由策略"
+            value={settings.customPolicy}
+            onChange={(customPolicy: CustomApiPolicy) => onUpdateSettings({ customPolicy })}
+            options={CUSTOM_POLICY_OPTIONS}
+          />
+        </div>
+      </div>
+
+      {testResult && (
+        <div class={`custom-api-test ${testResult.ok ? 'is-ok' : 'is-err'}`}>
+          {testResult.ok ? (
+            <>
+              <div class="custom-api-test-head">
+                <Icon name="check" size={14} />
+                <b>连通成功 · {testResult.latencyMs}ms</b>
+                <span class="muted mono-num">{testResult.model}</span>
+              </div>
+              <p class="custom-api-test-out">{testResult.translatedText}</p>
+            </>
+          ) : (
+            <div class="custom-api-test-head">
+              <Icon name="alert" size={14} />
+              <span>{testResult.error || '连接测试失败'}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div class="tr-card-footer">
+        <div class="row-actions">
+          <button type="button" class="btn btn-primary" disabled={busy} onClick={handleSave}>
+            {busy ? <span class="spinner" /> : <Icon name="lock" size={15} />}
+            保存配置
+          </button>
+          <button type="button" class="btn btn-ghost" disabled={busy} onClick={handleTest}>
+            <Icon name="zap" size={15} />
+            测试连通性
+          </button>
+          {hasSavedKey && (
+            <button type="button" class="btn btn-text-danger" disabled={busy} onClick={handleClearKey}>
+              清除密钥
+            </button>
+          )}
+        </div>
+        <p class="muted custom-api-note">
+          密钥经 Windows DPAPI 绑定本机加密保存，直连你填写的接口，不经任何官方中转服务器。
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function TranslatePrefsCard({
   settings,
   t,
@@ -837,7 +1161,7 @@ function TranslatePrefsCard({
   const tempLabel = prefs.temperature <= 0.15 ? '严谨' : prefs.temperature <= 0.35 ? '均衡' : '灵活';
 
   return (
-    <section class="card prefs-card tr-card-equal">
+    <section class="card prefs-card prefs-card-wide">
       <header class="card-head">
         <h3 class="head-with-icon">
           <Icon name="settings" size={16} />
@@ -1003,7 +1327,10 @@ function EngineCard({
 }: TranslateViewProps) {
   const [opBusy, setOpBusy] = useState(false);
   const busy = engineBusy || opBusy;
-  const needed = settings.tier !== 'cloud';
+  const needed =
+    settings.tier === 'local' ||
+    (settings.tier === 'hybrid' && settings.dsPolicy === 'smart') ||
+    (settings.tier === 'custom' && settings.customPolicy === 'smart');
   const hostLabel = normalizeGatewayUrl(settings.gatewayUrl).replace(/^https?:\/\//, '');
   const isDeploying =
     deploy.stage === 'checking' ||
@@ -1059,7 +1386,9 @@ function EngineCard({
   const speedMb = deploy.speedBps ? (deploy.speedBps / 1048576).toFixed(1) : '0.0';
 
   return (
-    <section class={`card engine-card tr-card-equal ${needed ? '' : 'is-dimmed'}`}>
+    <section
+      class={`card engine-card tr-card-equal ${needed ? '' : 'is-dimmed'} ${settings.tier === 'local' ? 'is-mode-active' : ''}`}
+    >
       <header class="card-head">
         <h3 class="head-with-icon">
           <Icon name="cpu" size={16} />
@@ -1092,7 +1421,7 @@ function EngineCard({
         <p class="engine-off">
           {needed
             ? `尚未下载离线模型。点击下方一键从 ${hostLabel} 拉取约 1.21 GB 三语包并自动校验启动。`
-            : '当前为仅云端模式；如需离线可用，可随时点击下方一键部署本机模型。'}
+            : '当前策略全程使用在线 API；如需离线或本机加速，可随时点击下方一键部署本机模型。'}
         </p>
       )}
 
