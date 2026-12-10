@@ -24,7 +24,9 @@ use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::OnceLock;
 use tokio::net::TcpListener;
 
 mod embedded_assets {
@@ -191,6 +193,7 @@ extern "system" {
 }
 
 /// 将 Windows LANGID 映射到前端严格支持的三种界面语言（zh-CN / ru / en）
+#[cfg(any(windows, test))]
 pub fn resolve_ui_lang_from_langid(langid: u16) -> &'static str {
     match langid & 0x03ff {
         0x04 => "zh-CN",

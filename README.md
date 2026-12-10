@@ -5,8 +5,8 @@
     <strong>简体中文</strong> · <a href="README_EN.md">English</a> · <a href="https://jnie49964-dotcom.github.io/ScrapBox/">在线主页 / Official Website</a>
   </p>
   <p>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.3.exe"><img src="https://img.shields.io/badge/Windows_x64-下载安装包_v0.5.3-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.5.3-22262e?style=for-the-badge&logo=github" alt="Release v0.5.3" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.4.exe"><img src="https://img.shields.io/badge/Windows_x64-下载安装包_v0.5.4-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.5.4-22262e?style=for-the-badge&logo=github" alt="Release v0.5.4" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-3b4252?style=for-the-badge" alt="License" /></a>
   </p>
 </div>
@@ -33,13 +33,13 @@
 
 ## 快速安装
 
-1. 下载最新安装包 **[ScrapBox-Setup-v0.5.3.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.3.exe)**（Windows 10 / 11 64 位，`11.74 MB`）。
+1. 下载最新安装包 **[ScrapBox-Setup-v0.5.4.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.4.exe)**（Windows 10 / 11 64 位，`11.75 MB`）。
 2. 运行安装向导完成安装（应用数据、战局归档与模型独立存储于 `%LOCALAPPDATA%\ScrapBox`，版本升级或卸载不会清除既有配置）。
 3. 启动客户端完成一次 Steam 登录授权，进入游戏服务器点击「配对」即可自动连接；如需离线翻译，可在「模型」页一键部署 `v6.0 Lite+` 或 `v6.0 Pro` 本机模型。
 
 **安装包校验（SHA-256）**
 ```text
-db33a824278c456c47233939679833eb716d69ed56f74eb9e26e2b6c2fee8265  ScrapBox-Setup-v0.5.3.exe
+283b0f4a8495297a762ff094d7c57e3733dbedaf390ea5b5deee1a7d0351987b  ScrapBox-Setup-v0.5.4.exe
 ```
 
 ---

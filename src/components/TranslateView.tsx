@@ -3,11 +3,13 @@ import {
   adminControlGateway,
   benchLocalEngine,
   checkGatewayStatus,
+  getRustPlusBotStatus,
   getVaultStatus,
   normalizeGatewayUrl,
   reconnectGatewaySession,
   removeLocalModel,
   restartLocalEngine,
+  saveRustPlusBotConfig,
   saveTranslateBackendConfig,
   testCustomApiConnection,
 } from '../api';
@@ -15,6 +17,7 @@ import { LANG_LABEL, SOURCE_LANG_LABEL, TIER_INFO } from '../format';
 import type { I18nKey } from '../i18n';
 import { DEFAULT_TRANSLATE_PREFS } from '../store';
 import type {
+  BotConfig,
   CustomApiPolicy,
   CustomApiTestResult,
   DeployProgress,
@@ -63,13 +66,13 @@ const STYLE_OPTIONS: Array<{ value: TranslateStyle; label: string }> = [
 ];
 
 const DS_POLICY_OPTIONS: Array<{ value: DsRoutePolicy; label: string }> = [
-  { value: 'smart', label: '智能路由（本机优先 + 难句 DS 精译）' },
-  { value: 'always', label: '全程官方 DS API' },
+  { value: 'smart', label: '智能' },
+  { value: 'always', label: '始终 DeepSeek' },
 ];
 
 const CUSTOM_POLICY_OPTIONS: Array<{ value: CustomApiPolicy; label: string }> = [
-  { value: 'always', label: '全程自定义 API' },
-  { value: 'smart', label: '本机优先 + 难句自填优化' },
+  { value: 'always', label: '始终自定义' },
+  { value: 'smart', label: '本机优先' },
 ];
 
 const CUSTOM_API_PRESETS: Array<{ label: string; baseUrl: string; model: string }> = [
@@ -128,6 +131,7 @@ interface TranslateViewProps {
   onDeployLocal: () => Promise<void>;
   onCancelLocalDeploy: () => Promise<void>;
   onToggleLocalEngine: () => Promise<void>;
+  onOpenBot?: () => void;
   onNotify: Notify;
 }
 
@@ -143,15 +147,61 @@ export function TranslateView(props: TranslateViewProps) {
     onBackendTranslateCfgChange,
     onDeployLocal,
     onToggleLocalEngine,
+    onOpenBot,
     onNotify,
   } = props;
   const [swapSpin, setSwapSpin] = useState(0);
+  const [botCfg, setBotCfg] = useState<BotConfig | null>(null);
+  const [botSaving, setBotSaving] = useState(false);
   const customApiCardRef = useRef<HTMLElement | null>(null);
   const customApiKeyInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    let alive = true;
+    getRustPlusBotStatus()
+      .then((res) => {
+        if (alive && res?.config) setBotCfg(res.config);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [props.connected]);
+
+  const toggleInGameAutoTranslate = async (enabled: boolean) => {
+    if (!botCfg || botSaving) return;
+    setBotSaving(true);
+    try {
+      const next: BotConfig = {
+        ...botCfg,
+        chatTranslate: {
+          ...botCfg.chatTranslate,
+          enabled,
+        },
+      };
+      const saved = await saveRustPlusBotConfig(next);
+      setBotCfg(saved);
+      onNotify(
+        enabled
+          ? props.connected
+            ? '已开启游戏内聊天自动翻译'
+            : '已开启自动翻译（连接 Rust+ 后自动生效）'
+          : '已关闭游戏内聊天自动翻译',
+        enabled ? 'success' : 'info'
+      );
+    } catch (err) {
+      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`, 'warn');
+    } finally {
+      setBotSaving(false);
+    }
+  };
+
   const focusCustomApi = () => {
-    customApiCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    window.setTimeout(() => customApiKeyInputRef.current?.focus(), 220);
+    onUpdateSettings({ tier: 'custom' });
+    window.setTimeout(() => {
+      customApiCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      customApiKeyInputRef.current?.focus();
+    }, 120);
   };
 
   const selectSourceLang = (l: SourceLang) => {
@@ -196,76 +246,88 @@ export function TranslateView(props: TranslateViewProps) {
     onUpdateSettings({ sourceLang: nextSource, targetLang: nextTarget });
   };
 
+  const showLocalStrip =
+    settings.tier !== 'local' &&
+    ((settings.tier === 'hybrid' && settings.dsPolicy === 'smart') ||
+      (settings.tier === 'custom' && settings.customPolicy === 'smart'));
+
   return (
-    <div class="page page-scroll">
+    <div class="page page-scroll tr-page">
       <header class="page-head">
         <div>
           <h1>{t('tr.title')}</h1>
           <p>{t('tr.subtitle')}</p>
         </div>
-        <Segmented
-          label={t('tr.tierLabel')}
-          value={settings.tier}
-          onChange={(v: TranslationTier) => onUpdateSettings({ tier: v })}
-          options={(Object.keys(TIER_INFO) as TranslationTier[]).map((tier) => ({
-            value: tier,
-            label: t(`tr.tier.${tier}` as I18nKey),
-          }))}
-        />
+        {onOpenBot && (
+          <button type="button" class="btn btn-ghost btn-sm" onClick={onOpenBot}>
+            <Icon name="radio" size={14} />
+            聊天自动翻译
+            <Icon name="chevron" size={13} />
+          </button>
+        )}
       </header>
 
-      <section class="card lang-pair-card">
-        <div class="lang-pair-bar">
-          <div class="lang-select-group">
-            <span class="lang-select-label">{t('tr.srcLang')}</span>
-            <div class="lang-pills" role="radiogroup" aria-label={t('tr.srcLang')}>
-              {SOURCE_LANGS.map((l) => (
-                <button
-                  key={l}
-                  type="button"
-                  role="radio"
-                  aria-checked={!settings.bidirectionalZhEn && settings.sourceLang === l}
-                  class={`lang-pill ${!settings.bidirectionalZhEn && settings.sourceLang === l ? 'is-active' : ''}`}
-                  onClick={() => selectSourceLang(l)}
+      {botCfg && (
+        <section class={`card tr-bot-strip ${botCfg.chatTranslate.enabled ? 'is-on' : ''}`}>
+          <div class="tr-bot-strip-main">
+            <span
+              class={`dot ${
+                botCfg.chatTranslate.enabled
+                  ? props.connected
+                    ? 'dot-ok'
+                    : 'dot-warn'
+                  : 'dot-off'
+              }`}
+            />
+            <div class="tr-bot-strip-text">
+              <div class="tr-bot-strip-title">
+                <span>游戏内聊天自动翻译</span>
+                <span
+                  class={`tag ${
+                    botCfg.chatTranslate.enabled
+                      ? props.connected
+                        ? 'tag-ok'
+                        : 'tag-warn'
+                      : 'tag-muted'
+                  }`}
                 >
-                  {SOURCE_LANG_LABEL[l]}
-                </button>
-              ))}
+                  {botCfg.chatTranslate.enabled ? (props.connected ? '运行中' : '等待连接') : '未开启'}
+                </span>
+              </div>
+              <small>
+                {botCfg.chatTranslate.enabled
+                  ? !props.connected
+                    ? '当前未连接 Rust+，连接游戏服务器后自动开始翻译频道消息'
+                    : botCfg.chatTranslate.ignoreSelf
+                      ? '已忽略自己发言（自测请点击右侧设置关闭）'
+                      : botCfg.chatTranslate.bidirectional ?? true
+                        ? '中英双向自动互译并回发游戏频道'
+                        : '按播报页设定语种自动翻译并回发'
+                  : '下方引擎与偏好会实时同步到游戏内聊天；打开右侧开关即可自动翻译队友发言'}
+              </small>
             </div>
           </div>
-
-          <button
-            type="button"
-            class="lang-swap-btn"
-            title="互换翻译方向"
-            aria-label="互换源语言与目标语言"
-            onClick={swapDirection}
-          >
-            <span key={swapSpin} class="lang-swap-glyph">
-              <Icon name="swap" size={16} />
-            </span>
-          </button>
-
-          <div class="lang-select-group">
-            <span class="lang-select-label">{t('tr.dstLang')}</span>
-            <div class="lang-pills" role="radiogroup" aria-label={t('tr.dstLang')}>
-              {TARGET_LANGS.map((l) => (
-                <button
-                  key={l}
-                  type="button"
-                  role="radio"
-                  aria-checked={!settings.bidirectionalZhEn && settings.targetLang === l}
-                  class={`lang-pill ${!settings.bidirectionalZhEn && settings.targetLang === l ? 'is-active' : ''}`}
-                  onClick={() => selectTargetLang(l)}
-                >
-                  {LANG_LABEL[l]}
-                </button>
-              ))}
-            </div>
+          <div class="tr-bot-strip-actions">
+            {onOpenBot && (
+              <button type="button" class="btn btn-ghost btn-sm" onClick={onOpenBot}>
+                详细设置
+              </button>
+            )}
+            <label class="tr-bot-switch" title="开关游戏内聊天自动翻译">
+              <input
+                type="checkbox"
+                class="switch"
+                disabled={botSaving}
+                checked={botCfg.chatTranslate.enabled}
+                onChange={(e) => toggleInGameAutoTranslate((e.target as HTMLInputElement).checked)}
+              />
+            </label>
           </div>
-        </div>
+        </section>
+      )}
 
-        <div class="lang-presets">
+      <section class="card tr-dir-card">
+        <div class="tr-dir-main">
           <button
             type="button"
             aria-pressed={settings.bidirectionalZhEn}
@@ -276,6 +338,60 @@ export function TranslateView(props: TranslateViewProps) {
             <Icon name="swap" size={13} />
             <span>{t('tr.biBtn')}</span>
           </button>
+
+          <div class={`tr-dir-selects ${settings.bidirectionalZhEn ? 'is-bi' : ''}`}>
+            <select
+              class="input input-sm tr-lang-select"
+              aria-label={t('tr.srcLang')}
+              value={settings.sourceLang}
+              onChange={(e) => selectSourceLang((e.target as HTMLSelectElement).value as SourceLang)}
+            >
+              {SOURCE_LANGS.map((l) => (
+                <option key={l} value={l}>
+                  {SOURCE_LANG_LABEL[l]}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              class="lang-swap-btn"
+              title="互换翻译方向"
+              aria-label="互换源语言与目标语言"
+              onClick={swapDirection}
+            >
+              <span key={swapSpin} class="lang-swap-glyph">
+                <Icon name="swap" size={14} />
+              </span>
+            </button>
+
+            <select
+              class="input input-sm tr-lang-select"
+              aria-label={t('tr.dstLang')}
+              value={settings.targetLang}
+              onChange={(e) => selectTargetLang((e.target as HTMLSelectElement).value as TargetLang)}
+            >
+              {TARGET_LANGS.map((l) => (
+                <option key={l} value={l}>
+                  {LANG_LABEL[l]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div class="lang-channel-pick">
+            <span class="muted">{t('tr.sendTarget')}</span>
+            <Segmented
+              size="sm"
+              label={t('tr.sendTarget')}
+              value={settings.sendChannel}
+              onChange={(sendChannel: SendChannel) => onUpdateSettings({ sendChannel })}
+              options={CHANNEL_OPTIONS}
+            />
+          </div>
+        </div>
+
+        <div class="tr-dir-presets">
           <span class="muted">{t('tr.presets')}</span>
           {QUICK_PAIRS.map((p) => {
             const active = !settings.bidirectionalZhEn && settings.sourceLang === p.src && settings.targetLang === p.dst;
@@ -290,16 +406,6 @@ export function TranslateView(props: TranslateViewProps) {
               </button>
             );
           })}
-          <div class="lang-channel-pick">
-            <span class="muted">{t('tr.sendTarget')}</span>
-            <Segmented
-              size="sm"
-              label={t('tr.sendTarget')}
-              value={settings.sendChannel}
-              onChange={(sendChannel: SendChannel) => onUpdateSettings({ sendChannel })}
-              options={CHANNEL_OPTIONS}
-            />
-          </div>
         </div>
       </section>
 
@@ -307,7 +413,7 @@ export function TranslateView(props: TranslateViewProps) {
         <div class="tr-error-card" role="alert">
           <div class="tr-error-head">
             <Icon name="alert" size={16} />
-            <b>翻译服务提醒</b>
+            <b>翻译失败</b>
           </div>
           <p>{translateError}</p>
           <div class="row-actions">
@@ -315,7 +421,7 @@ export function TranslateView(props: TranslateViewProps) {
               (!engine?.installed ? (
                 <button type="button" class="btn btn-primary btn-sm" onClick={onDeployLocal}>
                   <Icon name="zap" size={13} />
-                  一键部署本机模型
+                  部署本机模型
                 </button>
               ) : !engine.running ? (
                 <button type="button" class="btn btn-primary btn-sm" onClick={onToggleLocalEngine}>
@@ -336,23 +442,78 @@ export function TranslateView(props: TranslateViewProps) {
         </div>
       )}
 
-      <div class="tr-cards-stack">
-        <div class="grid-2 tr-cards-row">
-          <EngineCard {...props} />
-          <ServerTranslateCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
+      <div class="tr-workspace">
+        <div class="tr-engine-col">
+          <div class="tr-mode-bar">
+            <Segmented
+              label={t('tr.tierLabel')}
+              value={settings.tier}
+              onChange={(v: TranslationTier) => onUpdateSettings({ tier: v })}
+              options={(Object.keys(TIER_INFO) as TranslationTier[]).map((tier) => ({
+                value: tier,
+                label: t(`tr.tier.${tier}` as I18nKey),
+              }))}
+            />
+          </div>
+
+          {settings.tier === 'local' && <EngineCard {...props} />}
+          {settings.tier === 'hybrid' && (
+            <ServerTranslateCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
+          )}
+          {settings.tier === 'custom' && (
+            <CustomApiCard
+              settings={settings}
+              backendCfg={backendTranslateCfg}
+              cardRef={customApiCardRef}
+              keyInputRef={customApiKeyInputRef}
+              t={t}
+              onUpdateSettings={onUpdateSettings}
+              onBackendCfgChange={onBackendTranslateCfgChange}
+              onNotify={onNotify}
+            />
+          )}
+
+          {showLocalStrip && (
+            <div class="tr-local-strip">
+              <div class="tr-local-strip-left">
+                <span class={`dot ${engine?.running ? 'is-on' : ''}`} aria-hidden="true" />
+                <span>
+                  本机优先引擎：{engine?.running ? '运行中' : engine?.installed ? '未启动' : '未安装'}
+                </span>
+              </div>
+              <div class="row-actions">
+                {!engine?.installed ? (
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-xs"
+                    disabled={props.engineBusy}
+                    onClick={onDeployLocal}
+                  >
+                    部署
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-xs"
+                    disabled={props.engineBusy || engine.engineAvailable === false}
+                    onClick={onToggleLocalEngine}
+                  >
+                    {engine.running ? '暂停' : '开启'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class="link-btn"
+                  onClick={() => onUpdateSettings({ tier: 'local' })}
+                >
+                  管理
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
-        <div class="grid-2 tr-cards-row">
-          <CustomApiCard
-            settings={settings}
-            backendCfg={backendTranslateCfg}
-            cardRef={customApiCardRef}
-            keyInputRef={customApiKeyInputRef}
-            t={t}
-            onUpdateSettings={onUpdateSettings}
-            onBackendCfgChange={onBackendTranslateCfgChange}
-            onNotify={onNotify}
-          />
+        <div class="tr-prefs-col">
           <TranslatePrefsCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
         </div>
       </div>
@@ -455,7 +616,7 @@ function ServerTranslateCard({
           : { cls: '', text: '检测中…' };
 
   return (
-    <section class={`card server-ctrl-card tr-card-equal ${settings.tier === 'hybrid' ? 'is-mode-active' : ''}`}>
+    <section class="card server-ctrl-card">
       <header class="card-head">
         <h3 class="head-with-icon">
           <Icon name="server" size={16} />
@@ -465,7 +626,7 @@ function ServerTranslateCard({
       </header>
 
       <div class="pref-block">
-        <span class="pref-label">DS API 路由策略</span>
+        <span class="pref-label">路由</span>
         <Segmented
           size="sm"
           label="DS API 路由策略"
@@ -476,12 +637,12 @@ function ServerTranslateCard({
       </div>
 
       <p class="muted">
-        当前节点 <code class="gw-host">{hostLabel}</code> ·{' '}
+        节点 <code class="gw-host">{hostLabel}</code> ·{' '}
         {prefs.cloudEnabled
           ? settings.dsPolicy === 'always'
-            ? '所有句子直连官方 DeepSeek API 网关翻译'
-            : '本机模型毫秒响应，难句自动交由官方 DeepSeek API 精译'
-          : '已关闭在线翻译请求'}
+            ? '始终使用 DeepSeek'
+            : '本机优先，难句交由 DeepSeek'
+          : '已关闭'}
       </p>
 
       <div class="mini-stats">
@@ -523,14 +684,14 @@ function ServerTranslateCard({
         <details class="gw-admin">
           <summary>
             <Icon name="chevron" size={14} />
-            服务端全局控制（服主管理员）
+            服务端管理
             {gw && <span class="muted">{gw.adminConfigured ? '已启用口令' : '未设置口令'}</span>}
           </summary>
           <div class="gw-admin-body">
             <input
               type="password"
               class="input"
-              placeholder="输入服务器 ADMIN_TOKEN（仅本次页面会话有效）"
+              placeholder="ADMIN_TOKEN"
               value={adminToken}
               onInput={(e) => setAdminToken((e.target as HTMLInputElement).value)}
             />
@@ -675,13 +836,13 @@ function CustomApiCard({
 
   const hasSavedKey = Boolean(backendCfg?.hasCustomApiKey);
   const keyPlaceholder = hasSavedKey
-    ? `已加密保存 ${backendCfg?.maskedCustomApiKey || '••••'}，留空保持不变`
-    : '输入 sk-... 或 OpenAI 兼容接口密钥';
+    ? `已保存 ${backendCfg?.maskedCustomApiKey || '••••'}，留空不变`
+    : 'sk-...';
 
   return (
     <section
       ref={cardRef}
-      class={`card custom-api-card tr-card-equal ${settings.tier === 'custom' ? 'is-mode-active' : ''}`}
+      class="card custom-api-card"
     >
       <header class="card-head">
         <h3 class="head-with-icon">
@@ -755,7 +916,7 @@ function CustomApiCard({
         </div>
 
         <div class="pref-block">
-          <span class="pref-label">自定义路由策略</span>
+          <span class="pref-label">路由</span>
           <Segmented
             size="sm"
             label="自定义路由策略"
@@ -803,7 +964,7 @@ function CustomApiCard({
           )}
         </div>
         <p class="muted custom-api-note">
-          密钥经 Windows DPAPI 绑定本机加密保存，直连你填写的接口，不经任何官方中转服务器。
+          密钥仅加密保存在本机
         </p>
       </div>
     </section>
@@ -880,8 +1041,7 @@ function TranslatePrefsCard({
       <div class="toggle-list">
         <label class="toggle-row">
           <div>
-            <span>Rust 游戏术语优化</span>
-            <small>自动识别并准确翻译游戏内物品、建筑与战斗专有名词</small>
+            <span>游戏术语</span>
           </div>
           <input
             type="checkbox"
@@ -894,7 +1054,6 @@ function TranslatePrefsCard({
         <label class="toggle-row">
           <div>
             <span>保留坐标与人名</span>
-            <small>自动保留地图坐标、数字、网址与玩家名称不被改写</small>
           </div>
           <input
             type="checkbox"
@@ -906,8 +1065,7 @@ function TranslatePrefsCard({
 
         <label class="toggle-row">
           <div>
-            <span>极简短句模式</span>
-            <small>精简输出为单行短句，适合游戏内快速阅读与发送</small>
+            <span>简短译文</span>
           </div>
           <input
             type="checkbox"
@@ -918,82 +1076,93 @@ function TranslatePrefsCard({
         </label>
       </div>
 
-      <div class="pref-split">
-        <label class="pref-block">
-          <span class="pref-label">
-            表达严谨度
-            <b class="mono-num">
-              {tempLabel} ({prefs.temperature.toFixed(1)})
-            </b>
+      <details class="apple-disclosure">
+        <summary>
+          <Icon name="chevron" size={14} />
+          <span>高级</span>
+          <span class="apple-disclosure-meta">
+            {tempLabel} · {prefs.customGlossary.length}/12
           </span>
-          <div class="range-wrap">
-            <input
-              type="range"
-              class="range-input"
-              min={0}
-              max={0.6}
-              step={0.1}
-              value={prefs.temperature}
-              onInput={(e) => patchPrefs({ temperature: Number((e.target as HTMLInputElement).value) })}
-            />
-          </div>
-        </label>
-
-        <label class="pref-block">
-          <span class="pref-label">发到队伍前缀（选填）</span>
-          <input
-            type="text"
-            class="input input-sm"
-            maxLength={16}
-            placeholder="例如 [译] 或 留空"
-            value={prefs.autoSendPrefix}
-            onInput={(e) => patchPrefs({ autoSendPrefix: (e.target as HTMLInputElement).value })}
-          />
-        </label>
-      </div>
-
-      <div class="pref-block">
-        <span class="pref-label">
-          自定义术语词表
-          <small>{prefs.customGlossary.length}/12</small>
-        </span>
-        <form class="glossary-form" onSubmit={addGlossary}>
-          <input
-            type="text"
-            class="input input-sm"
-            maxLength={24}
-            placeholder="原词，如 TC"
-            value={srcInput}
-            onInput={(e) => setSrcInput((e.target as HTMLInputElement).value)}
-          />
-          <input
-            type="text"
-            class="input input-sm"
-            maxLength={24}
-            placeholder="指定译文，如 领地柜"
-            value={dstInput}
-            onInput={(e) => setDstInput((e.target as HTMLInputElement).value)}
-          />
-          <button type="submit" class="btn btn-ghost btn-sm" disabled={!srcInput.trim() || !dstInput.trim()}>
-            <Icon name="plus" size={14} />
-            添加
-          </button>
-        </form>
-        {prefs.customGlossary.length > 0 && (
-          <div class="glossary-chips">
-            {prefs.customGlossary.map((g) => (
-              <span key={g.src} class="glossary-chip">
-                <span>
-                  {g.src} → <b>{g.dst}</b>
-                </span>
-                <button type="button" aria-label={`删除 ${g.src}`} onClick={() => removeGlossary(g.src)}>
-                  <Icon name="close" size={12} />
-                </button>
+        </summary>
+        <div class="apple-disclosure-body">
+          <div class="pref-split">
+            <label class="pref-block">
+              <span class="pref-label">
+                严谨度
+                <b class="mono-num">
+                  {tempLabel} ({prefs.temperature.toFixed(1)})
+                </b>
               </span>
-            ))}
+              <div class="range-wrap">
+                <input
+                  type="range"
+                  class="range-input"
+                  min={0}
+                  max={0.6}
+                  step={0.1}
+                  value={prefs.temperature}
+                  onInput={(e) => patchPrefs({ temperature: Number((e.target as HTMLInputElement).value) })}
+                />
+              </div>
+            </label>
+
+            <label class="pref-block">
+              <span class="pref-label">发送前缀</span>
+              <input
+                type="text"
+                class="input input-sm"
+                maxLength={16}
+                placeholder="如 [译]"
+                value={prefs.autoSendPrefix}
+                onInput={(e) => patchPrefs({ autoSendPrefix: (e.target as HTMLInputElement).value })}
+              />
+            </label>
           </div>
-        )}
-      </div>
+
+          <div class="pref-block">
+            <span class="pref-label">
+              术语表
+              <small>{prefs.customGlossary.length}/12</small>
+            </span>
+            <form class="glossary-form" onSubmit={addGlossary}>
+              <input
+                type="text"
+                class="input input-sm"
+                maxLength={24}
+                placeholder="原词"
+                value={srcInput}
+                onInput={(e) => setSrcInput((e.target as HTMLInputElement).value)}
+              />
+              <input
+                type="text"
+                class="input input-sm"
+                maxLength={24}
+                placeholder="译文"
+                value={dstInput}
+                onInput={(e) => setDstInput((e.target as HTMLInputElement).value)}
+              />
+              <button type="submit" class="btn btn-ghost btn-sm" disabled={!srcInput.trim() || !dstInput.trim()}>
+                <Icon name="plus" size={14} />
+                添加
+              </button>
+            </form>
+            {prefs.customGlossary.length > 0 && (
+              <div class="glossary-chips">
+                {prefs.customGlossary.map((g) => (
+                  <span key={g.src} class="glossary-chip">
+                    <span>
+                      {g.src} → <b>{g.dst}</b>
+                    </span>
+                    <button type="button" aria-label={`删除 ${g.src}`} onClick={() => removeGlossary(g.src)}>
+                      <Icon name="close" size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </details>
     </section>
   );
 }
@@ -1071,9 +1240,7 @@ function EngineCard({
   const speedMb = deploy.speedBps ? (deploy.speedBps / 1048576).toFixed(1) : '0.0';
 
   return (
-    <section
-      class={`card engine-card tr-card-equal ${needed ? '' : 'is-dimmed'} ${settings.tier === 'local' ? 'is-mode-active' : ''}`}
-    >
+    <section class="card engine-card">
       <header class="card-head">
         <h3 class="head-with-icon">
           <Icon name="cpu" size={16} />
@@ -1086,33 +1253,23 @@ function EngineCard({
       {engine?.installed ? (
         <div class="mini-stats">
           <div>
-            <span>模型版本</span>
+            <span>模型</span>
             <b>{engine.quant} ({engine.modelSizeBytes ? `${(engine.modelSizeBytes / 1073741824).toFixed(2)} GB` : '1.21 GB'})</b>
           </div>
           <div>
-            <span>内存占用</span>
+            <span>内存</span>
             <b>{engine.running ? (engine.rssMb ? `${(engine.rssMb / 1024).toFixed(2)} GB` : '运行中') : '未启动'}</b>
           </div>
           <div>
-            <span>推理延迟</span>
+            <span>延迟</span>
             <b>{engine.p50Ms > 0 ? `${engine.p50Ms} ms` : engine.running ? '待测速' : '—'}</b>
-          </div>
-          <div>
-            <span>本地端口</span>
-            <b>127.0.0.1:{engine.port}</b>
           </div>
         </div>
       ) : (
         <p class="engine-off">
           {needed
-            ? `尚未下载离线模型。点击下方一键从 ${hostLabel} 拉取约 1.21 GB 三语包并自动校验启动。`
-            : '当前策略全程使用在线 API；如需离线或本机加速，可随时点击下方一键部署本机模型。'}
-        </p>
-      )}
-
-      {engine && (
-        <p class="engine-path" title={engine.modelPath}>
-          引擎：<code>{engine.enginePath}</code>
+            ? `未安装离线模型`
+            : '当前使用在线翻译'}
         </p>
       )}
 
@@ -1143,45 +1300,62 @@ function EngineCard({
           {!engine?.installed ? (
             <button type="button" class="btn btn-primary" disabled={busy} onClick={onDeployLocal}>
               <Icon name="zap" size={15} />
-              {isDeploying ? '正在部署…' : '一键部署本机模型'}
+              {isDeploying ? '正在部署…' : '部署本机模型'}
             </button>
           ) : (
-            <>
-              <button
-                type="button"
-                class={`btn ${engine.running ? 'btn-ghost' : 'btn-primary'}`}
-                disabled={busy || engine.engineAvailable === false}
-                onClick={onToggleLocalEngine}
-              >
-                <Icon name="power" size={15} />
-                {engine.running ? '暂停' : '开启'}
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost"
-                disabled={busy || engine.engineAvailable === false}
-                onClick={restart}
-              >
-                <Icon name="refresh" size={15} />
-                重启
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost"
-                disabled={busy || engine.engineAvailable === false}
-                onClick={bench}
-              >
-                测速
-              </button>
-              <button type="button" class="btn btn-ghost" disabled={busy} onClick={onDeployLocal}>
-                校验/更新
-              </button>
-              <button type="button" class="btn btn-text-danger" disabled={busy} onClick={remove}>
-                删除模型
-              </button>
-            </>
+            <button
+              type="button"
+              class={`btn ${engine.running ? 'btn-ghost' : 'btn-primary'}`}
+              disabled={busy || engine.engineAvailable === false}
+              onClick={onToggleLocalEngine}
+            >
+              <Icon name="power" size={15} />
+              {engine.running ? '暂停' : '开启'}
+            </button>
           )}
         </div>
+
+        {engine && (
+          <details class="apple-disclosure">
+            <summary>
+              <Icon name="chevron" size={14} />
+              <span>维护</span>
+              <span class="apple-disclosure-meta mono-num">:{engine.port}</span>
+            </summary>
+            <div class="apple-disclosure-body">
+              <p class="engine-path" title={engine.modelPath}>
+                引擎：<code>{engine.enginePath}</code> · 端口 <code>127.0.0.1:{engine.port}</code>
+              </p>
+              {engine.installed && (
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    disabled={busy || engine.engineAvailable === false}
+                    onClick={restart}
+                  >
+                    <Icon name="refresh" size={15} />
+                    重启
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    disabled={busy || engine.engineAvailable === false}
+                    onClick={bench}
+                  >
+                    测速
+                  </button>
+                  <button type="button" class="btn btn-ghost" disabled={busy} onClick={onDeployLocal}>
+                    校验/更新
+                  </button>
+                  <button type="button" class="btn btn-text-danger" disabled={busy} onClick={remove}>
+                    删除模型
+                  </button>
+                </div>
+              )}
+            </div>
+          </details>
+        )}
       </div>
     </section>
   );

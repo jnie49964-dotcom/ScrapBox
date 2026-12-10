@@ -35,12 +35,16 @@ pub struct AppRequest {
     pub get_map: Option<AppEmpty>,
     #[prost(message, optional, tag = "11")]
     pub get_team_info: Option<AppEmpty>,
+    #[prost(message, optional, tag = "12")]
+    pub get_team_chat: Option<AppEmpty>,
     #[prost(message, optional, tag = "13")]
     pub send_team_message: Option<AppSendMessage>,
     #[prost(message, optional, tag = "18")]
     pub get_map_markers: Option<AppEmpty>,
     #[prost(message, optional, tag = "21")]
     pub get_clan_info: Option<AppEmpty>,
+    #[prost(message, optional, tag = "23")]
+    pub get_clan_chat: Option<AppEmpty>,
     #[prost(message, optional, tag = "24")]
     pub send_clan_message: Option<AppSendMessage>,
 }

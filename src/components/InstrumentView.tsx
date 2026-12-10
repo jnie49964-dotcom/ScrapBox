@@ -507,14 +507,14 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
         <div>
           <h1 class="head-with-icon">
             <Icon name="music" size={20} />
-            乐器演奏台
+            乐器
             {overview?.hasVirtualPort ? (
-              <span class="tag tag-ok">虚拟 MIDI 就绪 · 可实时直连 Rust</span>
+              <span class="tag tag-ok">MIDI 已就绪</span>
             ) : (
-              <span class="tag">本机试听 / 原生导出可用</span>
+              <span class="tag">试听 / 导出</span>
             )}
           </h1>
-          <p>实时 MIDI 演奏（免按 F1 随时播/停/调速）+ Rust 原生 instruments 曲库导出双模式合一 · 100% 官方接口零封号风险</p>
+          <p>实时 MIDI 演奏或导出到 Rust 曲库</p>
         </div>
         <div class="ins-device-bar">
           <div class="ins-device-select-wrap">
@@ -538,7 +538,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
               {devices.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
-                  {d.isVirtual ? ' (推荐 · Rust 实时演奏)' : d.isSynth ? ' (本机扬声器试听)' : ''}
+                  {d.isVirtual ? ' · 实时演奏' : d.isSynth ? ' · 本机试听' : ''}
                 </option>
               ))}
             </select>
@@ -546,7 +546,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            title="重新扫描 MIDI 端口与本地曲库"
+            title="重新扫描端口与曲库"
             onClick={() => void loadOverview(true, false)}
           >
             <Icon name="refresh" size={14} />
@@ -558,7 +558,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             onClick={() => setShowSetupGuide((v) => !v)}
           >
             <Icon name="help" size={14} />
-            连接 Rust 引导
+            连接设置
           </button>
         </div>
       </header>
@@ -569,7 +569,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
           <div class="ins-guide-head">
             <div class="ins-guide-title">
               <Icon name="zap" size={15} />
-              <b>30 秒开启「实时 MIDI 直连 Rust 演奏」（无需切游戏按 F1）</b>
+              <b>连接实时 MIDI</b>
               {!overview?.hasVirtualPort && <span class="tag tag-warn">未检测到虚拟 MIDI 端口</span>}
             </div>
             {overview?.hasVirtualPort && (
@@ -582,26 +582,26 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             <div class="ins-guide-step">
               <span class="step">1</span>
               <div>
-                <b>{overview?.loopmidiInstalled ? '启动已安装的 loopMIDI' : '一键安装内置虚拟 MIDI 驱动'}</b>
+                <b>{overview?.loopmidiInstalled ? '启动 loopMIDI' : '安装 loopMIDI'}</b>
                 <p>
                   {overview?.loopmidiInstalled
-                    ? '检测到本机已安装 loopMIDI，点下方按钮直接拉起，在窗口左下角点 + 新建一个端口即可。'
-                    : '安装包已内置在软件内（免去浏览器下载），点下方按钮完成向导后打开 loopMIDI 点 + 新建端口。'}
+                    ? '启动后点 + 新建端口'
+                    : '已内置安装包，安装后点 + 新建端口'}
                 </p>
               </div>
             </div>
             <div class="ins-guide-step">
               <span class="step">2</span>
               <div>
-                <b>Rust 游戏内开启原生 MIDI 输入</b>
-                <p>游戏内按 <code>Esc → 选项 → 实验性/控制</code> 开启 <b>MIDI Input</b>，手拿任意乐器即可接收信号。</p>
+                <b>游戏内开启 MIDI Input</b>
+                <p><code>Esc → 选项 → 实验性/控制</code>，手持乐器即可</p>
               </div>
             </div>
             <div class="ins-guide-step">
               <span class="step">3</span>
               <div>
-                <b>回 ScrapBox 选端口直接点播放</b>
-                <p>点右上角「刷新端口」选中 <code>loopMIDI</code>，切歌/暂停/拉进度条零延迟；不想装驱动也可直接用右下角「导出到 Rust 目录」。</p>
+                <b>选择端口并播放</b>
+                <p>刷新端口后选中 <code>loopMIDI</code>。也可直接导出到 Rust 目录</p>
               </div>
             </div>
           </div>
@@ -613,13 +613,13 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
               onClick={() => void handleSetupLoopMidi()}
             >
               {setupBusy ? <span class="spinner" /> : <Icon name={overview?.loopmidiInstalled ? 'play' : 'download'} size={12} />}
-              {overview?.loopmidiInstalled ? '一键启动 loopMIDI' : '一键安装虚拟 MIDI（已内置，免下载）'}
+              {overview?.loopmidiInstalled ? '启动 loopMIDI' : '安装 loopMIDI'}
             </button>
             <button type="button" class="btn btn-ghost btn-xs" onClick={() => void loadOverview(true, false)}>
               <Icon name="refresh" size={12} />
-              刷新检测端口
+              刷新端口
             </button>
-            <span class="muted">提示：当前选中 Microsoft GS Wavetable Synth 时可直接用电脑音箱试听效果</span>
+            <span class="muted">选择 Microsoft GS Wavetable Synth 可用扬声器试听</span>
           </div>
         </section>
       )}
@@ -635,10 +635,10 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
                   ? playback.paused
                     ? '已暂停'
                     : `正在演奏 · ${activeDevice?.name || 'MIDI 输出'}`
-                  : '已就绪 · 选择曲目点击播放'}
+                  : '选择曲目'}
               </span>
             </div>
-            <h2 class="ins-now-title">{selectedMeta?.cleanTitle || '请先导入或选择一首 MIDI 曲目'}</h2>
+            <h2 class="ins-now-title">{selectedMeta?.cleanTitle || '未选择曲目'}</h2>
             {selectedSong && selectedMeta && (
               <div class="ins-now-meta mono-num">
                 {selectedMeta.instruments.map((inst) => (
@@ -680,7 +680,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             <button
               type="button"
               class="ins-tbtn"
-              title="停止（并清除卡音）"
+              title="停止"
               disabled={!playback?.playing}
               onClick={() => void handleStop()}
             >
@@ -791,14 +791,14 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             </div>
           </div>
 
-          <label class="ins-clamp-toggle" title="自动将超高/超低音折返到 Rust 乐器最舒适的 C2–C7 音域，减少哑音">
+          <label class="ins-clamp-toggle" title="将超出音域的音符折回 C2–C7">
             <input
               type="checkbox"
               class="switch"
               checked={playback?.clampRustRange ?? true}
               onChange={(e) => void handlePatchSettings({ clampRustRange: (e.target as HTMLInputElement).checked })}
             />
-            <span>Rust 音域保护</span>
+            <span>音域保护</span>
           </label>
         </div>
 
@@ -866,7 +866,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
               <input
                 type="text"
                 value={search}
-                placeholder="搜索曲名或文件名…（支持直接拖入 .mid 文件）"
+                placeholder="搜索曲目"
                 onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
               />
               {search && (
@@ -961,7 +961,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             {filteredSongs.length === 0 && (
               <li class="ins-empty-drop">
                 <Icon name="upload" size={18} />
-                <p>拖入任意 <code>.mid</code> 乐谱文件到这里，即可立即试听、实时演奏或导出给 Rust</p>
+                <p>将 <code>.mid</code> 文件拖到这里</p>
               </li>
             )}
           </ul>
@@ -1026,7 +1026,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
                 })}
               </ul>
             ) : (
-              <p class="muted empty-text">选择左侧任意曲目查看并开关音轨（支持多人合奏分轨导出）。</p>
+              <p class="muted empty-text">选择曲目以查看音轨</p>
             )}
           </section>
 
@@ -1035,7 +1035,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             <header class="card-head">
               <h3 class="head-with-icon">
                 <Icon name="folder" size={15} />
-                Rust 原生曲库导出（方案一 · 零驱动）
+                导出到 Rust
               </h3>
               <button
                 type="button"
@@ -1052,7 +1052,7 @@ export function InstrumentView({ active = true, onNotify }: InstrumentViewProps)
             </header>
 
             <div class="ins-export-path">
-              <span class="pref-label">Rust 乐器目录（自动检测 Steam 路径，可手动覆盖）</span>
+              <span class="pref-label">Rust 乐器目录</span>
               <div class="archive-path-row">
                 <input
                   type="text"

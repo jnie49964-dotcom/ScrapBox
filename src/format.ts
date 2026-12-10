@@ -57,9 +57,9 @@ export const CHANNEL_LABEL: Record<SendChannel, string> = {
 };
 
 export const TIER_INFO: Record<TranslationTier, { title: string; desc: string }> = {
-  local: { title: '独立本地', desc: '仅用本机微调模型，100% 离线，聊天内容不出电脑' },
-  hybrid: { title: 'DS API 优化', desc: '本机模型毫秒响应，难句自动交由官方 DeepSeek API 精译' },
-  custom: { title: '自定义 API', desc: '填写自己的 DeepSeek / OpenAI 兼容密钥，直连不经中转' },
+  local: { title: '本机', desc: '完全离线，内容不离开本机' },
+  hybrid: { title: 'DeepSeek', desc: '本机优先，难句交由 DeepSeek' },
+  custom: { title: '自定义 API', desc: '使用自己的 OpenAI 兼容密钥' },
 };
 
 /* ---------------- 玩家查询 ---------------- */
@@ -70,11 +70,11 @@ export type QueryKind = 'steamid' | 'profiles' | 'vanity' | 'name' | 'empty';
 export function parsePlayerQuery(raw: string): { kind: QueryKind; hint: string } {
   const q = raw.trim();
   if (!q) return { kind: 'empty', hint: '' };
-  if (/^7656\d{13}$/.test(q)) return { kind: 'steamid', hint: '识别为 SteamID64，可精确查询' };
-  if (/steamcommunity\.com\/profiles\/7656\d{13}/i.test(q)) return { kind: 'profiles', hint: '识别为 Steam 主页链接' };
-  if (/steamcommunity\.com\/id\/[\w-]+/i.test(q)) return { kind: 'vanity', hint: '识别为 Steam 自定义链接' };
-  if (/^\d+$/.test(q)) return { kind: 'name', hint: 'SteamID64 应为 17 位、以 7656 开头' };
-  return { kind: 'name', hint: '按昵称查询，同名时返回最相关的一位' };
+  if (/^7656\d{13}$/.test(q)) return { kind: 'steamid', hint: 'SteamID64' };
+  if (/steamcommunity\.com\/profiles\/7656\d{13}/i.test(q)) return { kind: 'profiles', hint: 'Steam 主页链接' };
+  if (/steamcommunity\.com\/id\/[\w-]+/i.test(q)) return { kind: 'vanity', hint: 'Steam 自定义链接' };
+  if (/^\d+$/.test(q)) return { kind: 'name', hint: 'SteamID64 为 17 位，以 7656 开头' };
+  return { kind: 'name', hint: '按昵称查询' };
 }
 
 const COUNTRY: Record<string, string> = {

@@ -59,6 +59,7 @@ export interface Settings {
   translatePrefs: TranslatePrefs;
   uiLang: UiLangPref;
   closeAction: CloseAction;
+  uiScale: number;
 }
 
 /** 桌面端统一翻译引擎与自定义 API 配置 */

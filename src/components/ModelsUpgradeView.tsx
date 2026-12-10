@@ -17,7 +17,7 @@ import {
   setLocalEngineComputeMode,
 } from '../api';
 import type { I18nKey } from '../i18n';
-import { DEFAULT_GATEWAY_URL } from '../store';
+import { DEFAULT_GATEWAY_URL, isPlaceholderGatewayUrl } from '../store';
 import type {
   AppUpdateInfo,
   ComputeMode,
@@ -78,7 +78,7 @@ const FALLBACK_MODELS: ModelReleaseItem[] = [
     params: '28L',
     languages: ['中文', 'English', 'Русский', '日本語', '한국어'],
     recommended: true,
-    notes: '打 Rust 后台主力首选：28 层 5:1 对齐自蒸馏，1.59 GB 轻量体积、纯 CPU 峰值仅 1.89 GB 内存，盲评反超旧版 2.33 GB 满血模型且俄语全场第一。',
+    notes: '推荐。体积 1.59 GB，CPU 运行约占 1.9 GB 内存。',
   },
   {
     id: 'scrapbox-mt-v6-pro-tg4b-q4_k_m',
@@ -92,7 +92,7 @@ const FALLBACK_MODELS: ModelReleaseItem[] = [
     params: '4B',
     languages: ['中文', 'English', 'Русский', '日本語', '한국어'],
     recommended: false,
-    notes: 'TranslateGemma-4B v6 满血旗舰：4 档 LLRD + 7 维在线 GRPO 强化，400 题护栏 99.00% 反超云端，适合独显 ≥6 GB 追求极致译文质量。',
+    notes: '译文质量最高，建议独显 ≥ 6 GB。',
   },
   {
     id: 'scrapbox-mt-v3-q5_k_m',
@@ -106,7 +106,7 @@ const FALLBACK_MODELS: ModelReleaseItem[] = [
     params: '1.8B',
     languages: ['中文', 'English', 'Русский'],
     recommended: false,
-    notes: '超轻量经典兼容版：1.21 GB 体积，纯 CPU 0 显存也可极速运行，适合极低配置或老机器保底。',
+    notes: '体积 1.21 GB，适合低配置设备。',
   },
 ];
 
@@ -123,7 +123,7 @@ const COMPUTE_PROFILES: Array<{
     titleKey: 'mu.deviceGpu',
     vramHint4b: '4B ~2.6 GB 显存 · ~75ms',
     vramHint18b: '1.8B ~1.6 GB 显存 · ~60ms',
-    desc: '全层 GPU 加速（-ngl 99），适合 12GB+ 显卡或追求极速响应',
+    desc: '全部层在 GPU',
   },
   {
     value: 'balanced',
@@ -131,7 +131,7 @@ const COMPUTE_PROFILES: Array<{
     badge: '3080 推荐',
     vramHint4b: '4B ~1.6 GB 显存 · ~350ms',
     vramHint18b: '1.8B ~1.6 GB 显存 · ~60ms',
-    desc: '4B 半层卸载（-ngl 16），给 Rust 游戏留足 8GB+ 显存不掉帧',
+    desc: '半数层在 GPU，减少掉帧',
   },
   {
     value: 'igpu',
@@ -139,14 +139,14 @@ const COMPUTE_PROFILES: Array<{
     badge: '0 独显',
     vramHint4b: '独显 0 MB · 走 CPU 核显',
     vramHint18b: '独显 0 MB · 走 CPU 核显',
-    desc: 'Vulkan 自动调度至集成核显，完全不抢独显（无核显自动回退 CPU）',
+    desc: '仅用核显，无核显时用 CPU',
   },
   {
     value: 'cpu',
     titleKey: 'mu.deviceCpu',
     vramHint4b: '显存 0 MB · ~800ms',
     vramHint18b: '显存 0 MB · ~290ms',
-    desc: '纯 CPU 推理（-ngl 0），绝对不占任何显存，16GB+ 内存适用',
+    desc: '不占用显存',
   },
 ];
 
@@ -161,8 +161,8 @@ const ROADMAP_ITEMS = [
   {
     version: 'ScrapBox v2.1',
     badge: '规划中',
-    title: '极简 IQ4_XS 压缩分支与语音字幕联动',
-    desc: '进一步把 4B 模型体积压至 ~2.1 GB，并探索低延迟游戏内语音识别字幕翻译。',
+    title: 'IQ4_XS 压缩与语音字幕',
+    desc: '4B 模型压缩至约 2.1 GB，并支持语音字幕翻译。',
   },
 ];
 
@@ -259,6 +259,20 @@ export function ModelsUpgradeView({
   const [cloudBusy, setCloudBusy] = useState(false);
   const [gwDraft, setGwDraft] = useState(settings.gatewayUrl);
   const [adminToken, setAdminToken] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const gwInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedGatewayRef = useRef<string | null>(null);
+
+  const jumpToGatewayConfig = useCallback(() => {
+    setTab('cloud');
+    setAdvancedOpen(true);
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        gwInputRef.current?.focus();
+        gwInputRef.current?.select();
+      }, 40);
+    });
+  }, []);
 
   useEffect(() => {
     setGwDraft(settings.gatewayUrl);
@@ -329,9 +343,12 @@ export function ModelsUpgradeView({
   );
 
   useEffect(() => {
+    if (!active) return;
+    if (loadedGatewayRef.current === settings.gatewayUrl && manifest) return;
+    loadedGatewayRef.current = settings.gatewayUrl;
     void loadModelsTab(true);
     void loadCloudTab(true);
-  }, [loadModelsTab, loadCloudTab]);
+  }, [active, settings.gatewayUrl, manifest, loadModelsTab, loadCloudTab]);
 
   // 位于模型页且窗口可见时，每 3 秒并发刷新实时硬件信息与 llama-server 内存/推理设备占用
   useEffect(() => {
@@ -515,7 +532,12 @@ export function ModelsUpgradeView({
     const clean = normalizeGatewayUrl(url);
     onUpdateSettings({ gatewayUrl: clean });
     setGwDraft(clean);
+    loadedGatewayRef.current = null;
     onNotify(`已切换网关节点：${clean}`, 'info');
+    if (active) {
+      void loadModelsTab(true);
+      void loadCloudTab(true);
+    }
   };
 
   const busy = engineBusy || opBusy;
@@ -567,7 +589,10 @@ export function ModelsUpgradeView({
           : { cls: '', ring: 'is-idle', text: '未安装' };
 
   const prefs = settings.translatePrefs;
-  const hostLabel = normalizeGatewayUrl(settings.gatewayUrl).replace(/^https?:\/\//, '');
+  const isPlaceholderGw = isPlaceholderGatewayUrl(settings.gatewayUrl);
+  const hostLabel = isPlaceholderGw
+    ? '未配置云端节点'
+    : `节点 ${normalizeGatewayUrl(settings.gatewayUrl).replace(/^https?:\/\//, '')}`;
   const subTabs: Array<{ value: SubTab; label: string }> = [
     { value: 'models', label: t('mu.tabModels') },
     { value: 'cloud', label: t('mu.tabCloud') },
@@ -638,7 +663,7 @@ export function ModelsUpgradeView({
                     )}
                   </div>
                   <p class="muted">
-                    {activeModelItem.notes || '面向 Rust 战局通信微调的离线翻译核心，低占用高保真保留人名与坐标'}
+                    {activeModelItem.notes || '针对 Rust 通讯微调的离线翻译模型'}
                   </p>
                 </div>
               </div>
@@ -714,6 +739,11 @@ export function ModelsUpgradeView({
                   {isDeploying && (
                     <button type="button" class="btn btn-ghost btn-sm" onClick={onCancelLocalDeploy}>
                       取消下载（保留断点）
+                    </button>
+                  )}
+                  {deploy.stage === 'error' && (
+                    <button type="button" class="btn btn-ghost btn-sm" onClick={jumpToGatewayConfig}>
+                      去配置节点
                     </button>
                   )}
                 </div>
@@ -804,15 +834,32 @@ export function ModelsUpgradeView({
                 <Icon name="layers" size={16} />
                 {t('mu.roadmapTitle')}
               </h3>
-              <span class="muted">节点 {hostLabel}</span>
+              <span class="muted">{hostLabel}</span>
             </header>
 
             {manifestErr && (
               <div class="mu-inline-warn">
-                <span>无法读取远程清单（{manifestErr}）</span>
-                <button type="button" class="link-btn" onClick={() => loadModelsTab(false)}>
-                  重试
-                </button>
+                <span>
+                  {isPlaceholderGw
+                    ? '当前未配置云端节点，暂显示内置模型列表'
+                    : `无法读取远程清单（${manifestErr}）`}
+                </span>
+                <div class="row-actions">
+                  {isPlaceholderGw ? (
+                    <button type="button" class="link-btn" onClick={jumpToGatewayConfig}>
+                      去配置节点
+                    </button>
+                  ) : (
+                    <>
+                      <button type="button" class="link-btn" onClick={() => loadModelsTab(false)}>
+                        重试
+                      </button>
+                      <button type="button" class="link-btn" onClick={jumpToGatewayConfig}>
+                        修改节点
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             )}
 
@@ -835,9 +882,9 @@ export function ModelsUpgradeView({
                         <span class="badge">{item.version}</span>
                       </div>
                       <div class="mu-model-badges">
-                        {item.recommended && <span class="tag tag-ok">主力推荐</span>}
+                        {item.recommended && <span class="tag tag-ok">推荐</span>}
                         {!item.recommended && /v6-pro|tg4b|v4/i.test(item.id) && (
-                          <span class="tag tag-ok">满血旗舰</span>
+                          <span class="tag tag-ok">高质量</span>
                         )}
                         {isCurrent && (
                           <span class="tag tag-ok">
@@ -921,7 +968,7 @@ export function ModelsUpgradeView({
                   <Icon name="cpu" size={16} />
                   {t('mu.runtimeTitle')}
                 </h3>
-                <span class="muted">512 上下文 · Q8 KV 省显存</span>
+                <span class="muted">上下文 512</span>
               </header>
 
               <div class="mu-profile-grid" role="radiogroup" aria-label={t('mu.computeModeLabel')}>
@@ -954,9 +1001,6 @@ export function ModelsUpgradeView({
                 <div class="mu-idle-row">
                   <div>
                     <span class="pref-label">{t('mu.idleUnloadLabel')}</span>
-                    <small class="muted" style="display:block;margin-top:2px">
-                      闲置超时自动释放显存，收到新消息无感热唤醒
-                    </small>
                   </div>
                   <Segmented
                     size="sm"
@@ -974,7 +1018,7 @@ export function ModelsUpgradeView({
               <header class="card-head">
                 <h3 class="head-with-icon">
                   <Icon name="activity" size={16} />
-                  本机硬件与运行监测
+                  硬件状态
                 </h3>
                 <span class={`tag ${engine?.engineAvailable === false ? 'tag-warn' : 'tag-ok'}`}>
                   {engine?.engineAvailable === false ? '引擎缺失' : 'llama-server 就绪'}
@@ -987,7 +1031,7 @@ export function ModelsUpgradeView({
                   <div class="mu-alert-copy">
                     <b>未检测到 llama-server.exe</b>
                     <p>
-                      可点击右侧前往「设置」一键自动下载部署推理引擎
+                      在「设置」中配置推理引擎
                     </p>
                   </div>
                   {onOpenEnvSetup && (
@@ -999,72 +1043,84 @@ export function ModelsUpgradeView({
                 </div>
               )}
 
-              <div class="mu-kv-list">
-                <div class="mu-kv-row">
-                  <span>{t('mu.activeDeviceLabel')}</span>
+              <div class="mu-summary-bar">
+                <div>
+                  <span>运行设备</span>
                   <b>{activeDeviceLabel}</b>
                 </div>
-                <div class="mu-kv-row">
-                  <span>{t('mu.processRamLabel')}</span>
+                <div>
+                  <span>内存占用</span>
                   <b class="mono-num">
                     {engine?.running
                       ? engine.rssMb > 0
-                        ? `${engine.rssMb} MB (${(engine.rssMb / 1024).toFixed(2)} GB)`
+                        ? `${(engine.rssMb / 1024).toFixed(2)} GB`
                         : '运行中'
-                      : '0 MB (未启动)'}
+                      : '0 MB'}
                   </b>
                 </div>
-                <div class="mu-kv-row">
-                  <span>延迟指标</span>
+                <div>
+                  <span>推理延迟</span>
                   <b class="mono-num">
-                    {engine && engine.p50Ms > 0 ? `P50 ${engine.p50Ms}ms · P90 ${engine.p90Ms}ms` : '尚未测速'}
+                    {engine && engine.p50Ms > 0 ? `P50 ${engine.p50Ms}ms` : '未测速'}
                   </b>
                 </div>
-                <div class="mu-kv-row">
-                  <span>推理服务监听</span>
-                  <code class="mono-num">127.0.0.1:{engine?.port ?? 18080}</code>
-                </div>
-                <div class="mu-kv-row">
-                  <span>SHA-256 摘要</span>
-                  <code class="mono-num" title={activeModelItem.sha256 || '待从网关拉取'}>
-                    {shaPrefix ? `${shaPrefix}…` : manifestErr ? '清单未拉取' : '获取中…'}
-                  </code>
-                </div>
-                <div class="mu-kv-row">
-                  <span>模型文件路径</span>
-                  <code title={engine?.modelPath}>{engine?.modelPath || '%LOCALAPPDATA%\\ScrapBox\\models\\scrapbox-mt-v3-q5_k_m.gguf'}</code>
-                </div>
-                {sysInfo && (
-                  <>
-                    <div class="mu-kv-row">
-                      <span>{t('mu.cpuLabel')}</span>
-                      <b>
-                        {sysInfo.cpuThreads > 0
-                          ? `${sysInfo.cpuModel} (${sysInfo.cpuThreads}T · ${sysInfo.avx2Supported ? 'AVX2' : '标准'})`
-                          : sysInfo.cpuModel || '未获取'}
-                      </b>
-                    </div>
-                    <div class="mu-kv-row">
-                      <span>{t('mu.gpuRamLabel')}</span>
-                      <b>
-                        {sysInfo.totalRamMb > 0
-                          ? `${sysInfo.gpuName || '未识别'} · ${(sysInfo.availableRamMb / 1024).toFixed(1)} / ${(sysInfo.totalRamMb / 1024).toFixed(0)} GB`
-                          : sysInfo.gpuName || '未获取'}
-                      </b>
-                    </div>
-                  </>
-                )}
               </div>
 
-              {ROADMAP_ITEMS.length > 0 && (
-                <div class="mu-roadmap-inline">
-                  <span class="mu-roadmap-pill">
-                    <Icon name="sparkles" size={12} />
-                    {ROADMAP_ITEMS[0].version} · {ROADMAP_ITEMS[0].badge}
-                  </span>
-                  <span class="muted">{ROADMAP_ITEMS[0].title}</span>
+              <details class="apple-disclosure">
+                <summary>
+                  <Icon name="chevron" size={14} />
+                  <span>详细信息</span>
+                  <span class="apple-disclosure-meta mono-num">127.0.0.1:{engine?.port ?? 18080}</span>
+                </summary>
+                <div class="apple-disclosure-body">
+                  <div class="mu-kv-list">
+                    <div class="mu-kv-row">
+                      <span>推理服务监听</span>
+                      <code class="mono-num">127.0.0.1:{engine?.port ?? 18080}</code>
+                    </div>
+                    <div class="mu-kv-row">
+                      <span>SHA-256 摘要</span>
+                      <code class="mono-num" title={activeModelItem.sha256 || '待从网关拉取'}>
+                        {shaPrefix ? `${shaPrefix}…` : manifestErr ? '清单未拉取' : '获取中…'}
+                      </code>
+                    </div>
+                    <div class="mu-kv-row">
+                      <span>模型文件路径</span>
+                      <code title={engine?.modelPath}>{engine?.modelPath || '%LOCALAPPDATA%\\ScrapBox\\models\\scrapbox-mt-v3-q5_k_m.gguf'}</code>
+                    </div>
+                    {sysInfo && (
+                      <>
+                        <div class="mu-kv-row">
+                          <span>{t('mu.cpuLabel')}</span>
+                          <b>
+                            {sysInfo.cpuThreads > 0
+                              ? `${sysInfo.cpuModel} (${sysInfo.cpuThreads}T · ${sysInfo.avx2Supported ? 'AVX2' : '标准'})`
+                              : sysInfo.cpuModel || '未获取'}
+                          </b>
+                        </div>
+                        <div class="mu-kv-row">
+                          <span>{t('mu.gpuRamLabel')}</span>
+                          <b>
+                            {sysInfo.totalRamMb > 0
+                              ? `${sysInfo.gpuName || '未识别'} · ${(sysInfo.availableRamMb / 1024).toFixed(1)} / ${(sysInfo.totalRamMb / 1024).toFixed(0)} GB`
+                              : sysInfo.gpuName || '未获取'}
+                          </b>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {ROADMAP_ITEMS.length > 0 && (
+                    <div class="mu-roadmap-inline">
+                      <span class="mu-roadmap-pill">
+                        <Icon name="sparkles" size={12} />
+                        {ROADMAP_ITEMS[0].version} · {ROADMAP_ITEMS[0].badge}
+                      </span>
+                      <span class="muted">{ROADMAP_ITEMS[0].title}</span>
+                    </div>
+                  )}
                 </div>
-              )}
+              </details>
             </section>
           </div>
         </div>
@@ -1112,7 +1168,7 @@ export function ModelsUpgradeView({
               ) : appUpdate ? (
                 <div class="mu-notes-box">
                   <span class="muted">更新说明</span>
-                  <p>{appUpdate.notes || '当前版本包含无边框桌面体验与模型下载管理中心。'}</p>
+                  <p>{appUpdate.notes || '暂无更新说明'}</p>
                 </div>
               ) : null}
 
@@ -1185,8 +1241,8 @@ export function ModelsUpgradeView({
 
               <label class="toggle-row mu-cloud-toggle">
                 <div>
-                  <span>启用云端精译与高难句协同</span>
-                  <small>关闭后将仅使用本地模型 ScrapBox v1.0，不向网关发送聊天内容</small>
+                  <span>云端翻译</span>
+                  <small>关闭后仅使用本机模型，聊天内容不会发送到网关</small>
                 </div>
                 <input
                   type="checkbox"
@@ -1214,10 +1270,15 @@ export function ModelsUpgradeView({
           </div>
 
           {/* 高级：网关地址配置与管理员云端热控 */}
-          <details class="advanced mu-stagger" style="--stagger-i:2">
+          <details
+            class="advanced mu-stagger"
+            style="--stagger-i:2"
+            open={advancedOpen}
+            onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
             <summary>
               <Icon name="chevron" size={15} />
-              高级：网关地址配置与管理员云端热控
+              高级
               <span class="muted" style="margin-left:auto">
                 {gw?.adminConfigured ? '服务端已启用 ADMIN_TOKEN' : '自定义节点与服主控制'}
               </span>
@@ -1228,9 +1289,10 @@ export function ModelsUpgradeView({
                   <Icon name="globe" size={15} />
                   云端中转网关地址
                 </h4>
-                <p class="muted">切换模型清单、客户端更新检查及云端精译请求的网关端点。</p>
+                <p class="muted">用于模型清单、更新检查与云端翻译。</p>
                 <div class="mu-gw-edit">
                   <input
+                    ref={gwInputRef}
                     type="url"
                     class="input"
                     placeholder={DEFAULT_GATEWAY_URL}
@@ -1259,7 +1321,7 @@ export function ModelsUpgradeView({
                   <Icon name="lock" size={15} />
                   管理员云端热控
                 </h4>
-                <p class="muted">仅服务端管理员使用，输入 ADMIN_TOKEN 可远程开关或重载云端网关。</p>
+                <p class="muted">仅供服务端管理员使用。</p>
                 <input
                   type="password"
                   class="input"

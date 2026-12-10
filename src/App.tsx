@@ -14,6 +14,7 @@ import {
   quitDesktopApp,
   saveTranslateBackendConfig,
   sendClanMessage,
+  setDesktopZoom,
   startEnvSetup,
   startLocalEngine,
   stopLocalEngine,
@@ -22,7 +23,7 @@ import {
 } from './api';
 import { BotView } from './components/BotView';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
-import { EnvSetupModal } from './components/EnvSetupModal';
+import { EnvSetupModal, type SettingsTab } from './components/EnvSetupModal';
 import { Icon, type IconName } from './components/Icon';
 import { InstrumentView } from './components/InstrumentView';
 import { MinimapView } from './components/MinimapView';
@@ -36,6 +37,7 @@ import { TranslateView, type TranslationEntry } from './components/TranslateView
 import { CHANNEL_LABEL } from './format';
 import { type I18nKey, useUiLang } from './i18n';
 import {
+  clampUiScale,
   hasSavedSettings,
   hasSeenOnboarding,
   loadSettings,
@@ -96,6 +98,7 @@ export function App() {
   const [deploy, setDeploy] = useState<DeployProgress>(IDLE_DEPLOY);
   const [engineBusy, setEngineBusy] = useState(false);
   const [envModalOpen, setEnvModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasSeenOnboarding());
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
@@ -116,6 +119,8 @@ export function App() {
   const rpSyncingRef = useRef(false);
   const backendCfgReadyRef = useRef(false);
   const backendSyncTimerRef = useRef<number | null>(null);
+  const uiScaleRef = useRef(settings.uiScale);
+  uiScaleRef.current = settings.uiScale;
 
   const { lang: uiLang, t } = useUiLang(settings.uiLang, systemInfo?.resolvedUiLang);
 
@@ -125,11 +130,19 @@ export function App() {
     }
   }, [uiLang]);
 
+  useEffect(() => {
+    setDesktopZoom(settings.uiScale);
+  }, [settings.uiScale]);
+
   const applyRustPlusState = useCallback((next: RustPlusState) => {
     rpSeqRef.current += 1;
     setRustplus(next);
   }, []);
 
+  const openSettings = useCallback((tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setEnvModalOpen(true);
+  }, []);
   const closeEnvModal = useCallback(() => setEnvModalOpen(false), []);
   const cancelCloseModal = useCallback(() => setCloseModalOpen(false), []);
   const openOnboarding = useCallback(() => setOnboardingOpen(true), []);
@@ -332,8 +345,9 @@ export function App() {
     settings.translatePrefs,
   ]);
 
-  // 游戏时间本地推进（仅在已连接且可见时按昼夜总时长步进，未连接不触发重渲染）
+  // 游戏时间本地推进（仅在已连接且窗口可见时运行，未连接时不创建定时器）
   useEffect(() => {
+    if (!rustplus.connected) return;
     const t = window.setInterval(() => {
       if (document.hidden) return;
       setRustplus((p) => {
@@ -344,7 +358,7 @@ export function App() {
       });
     }, 2000);
     return () => window.clearInterval(t);
-  }, []);
+  }, [rustplus.connected]);
 
   // 已连接后每 6 秒同步；在 Rust+ 页未连接时每 3 秒检查一次本地状态；加入防重入锁与版本号防过期覆盖
   useEffect(() => {
@@ -392,11 +406,22 @@ export function App() {
       } else if (mod && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         go('player', true);
+      } else if (mod && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
+        e.preventDefault();
+        const current = clampUiScale(uiScaleRef.current);
+        const nextScale =
+          e.key === '0'
+            ? 1
+            : clampUiScale(current + (e.key === '-' ? -0.05 : 0.05));
+        if (nextScale !== current || e.key === '0') {
+          updateSettings({ uiScale: nextScale });
+          notify(`界面缩放 ${Math.round(nextScale * 100)}%`, 'info');
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go]);
+  }, [go, notify, updateSettings]);
 
   // 监听桌面壳派发的视图跳转、托盘引擎启停和窗口关闭事件
   useEffect(() => {
@@ -526,7 +551,7 @@ export function App() {
       const p = await cancelLocalDeploy();
       setDeploy(p);
       setEngineBusy(false);
-      notify('已取消下载并保留断点进度', 'info');
+      notify('已取消，进度已保留', 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : '取消下载失败', 'warn');
     }
@@ -535,11 +560,12 @@ export function App() {
   const toggleLocalModel = useCallback(async () => {
     if (engineBusy) return;
     if (!engine?.installed) {
-      notify('尚未部署本机模型，请先点击下方「部署」一键安装', 'warn');
+      setView('models');
+      notify('请先在模型页部署本机模型', 'warn');
       return;
     }
     if (engine.engineAvailable === false) {
-      notify('未检测到 llama-server，请先安装 llama.cpp', 'warn');
+      notify('缺少 llama-server，请在设置中配置环境', 'warn');
       return;
     }
     setEngineBusy(true);
@@ -598,7 +624,7 @@ export function App() {
     async (entry: TranslationEntry, channelOverride?: SendChannel): Promise<SendChannel | null> => {
       const targetChannel = channelOverride || settings.sendChannel || 'team';
       if (!rustplus.connected) {
-        notify(`先连接 Rust+ 才能发到${CHANNEL_LABEL[targetChannel]}频道`, 'warn');
+        notify(`请先连接 Rust+`, 'warn');
         return null;
       }
       const prefix = settings.translatePrefs.autoSendPrefix.trim();
@@ -648,7 +674,7 @@ export function App() {
             envMissing={envMissing}
             envBusy={isSettingEnv}
             envPercent={envSetup.percent}
-            onOpenEnvSetup={() => setEnvModalOpen(true)}
+            onOpenEnvSetup={() => openSettings('general')}
             onOpenGuide={openOnboarding}
             onRequestClose={handleRequestClose}
           />
@@ -690,63 +716,8 @@ export function App() {
               ))}
             </div>
 
-            <div class="rail-bottom-dock" aria-label="本机环境与模型快捷控制">
+            <div class="rail-bottom-dock" aria-label="本机模型快捷控制">
               <span class="rail-divider" aria-hidden="true" />
-              <button
-                type="button"
-                data-guide="env"
-                class={`rail-btn rail-action ${isSettingEnv ? 'is-deploying' : envMissing ? 'is-accent' : ''}`}
-                title={
-                  isSettingEnv
-                    ? `${envSetup.detail || '正在配置环境…'} (${envSetup.percent}%)`
-                    : envMissing
-                      ? t('tb.envMissingTip')
-                      : t('tb.envTip')
-                }
-                onClick={() => setEnvModalOpen(true)}
-              >
-                {isSettingEnv ? (
-                  <>
-                    <span class="spinner" />
-                    <span class="mono-num">{envSetup.percent}%</span>
-                    <span class="rail-progress" style={`--p:${envSetup.percent}%`} aria-hidden="true" />
-                  </>
-                ) : (
-                  <>
-                    <Icon name="gear" size={18} />
-                    {envMissing && <span class="rail-dot is-busy" aria-hidden="true" />}
-                    <span>{t('nav.env')}</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                data-guide="deploy"
-                class={`rail-btn rail-action ${isDeploying ? 'is-deploying' : !engine?.installed ? 'is-accent' : ''}`}
-                disabled={engineBusy && !isDeploying}
-                title={
-                  isDeploying
-                    ? `${deploy.detail || '正在部署…'}（点击查看下载详情或取消）`
-                    : engine?.installed
-                      ? '校验并更新本机翻译模型'
-                      : '一键部署本机翻译模型 (1.21 GB)'
-                }
-                onClick={isDeploying ? () => setView('models') : () => void deployLocalModel()}
-              >
-                {isDeploying ? (
-                  <>
-                    <span class="spinner" />
-                    <span class="mono-num">{deploy.percent}%</span>
-                    <span class="rail-progress" style={`--p:${deploy.percent}%`} aria-hidden="true" />
-                  </>
-                ) : (
-                  <>
-                    <Icon name="zap" size={18} />
-                    <span>{engine?.installed ? t('nav.update') : t('nav.deploy')}</span>
-                  </>
-                )}
-              </button>
 
               <button
                 type="button"
@@ -754,10 +725,10 @@ export function App() {
                 disabled={engineBusy}
                 title={
                   engine?.running
-                    ? '点击关闭本机翻译模型 (127.0.0.1:18080)'
+                    ? '关闭本机模型'
                     : engine?.installed
-                      ? '点击开启本机翻译模型 (127.0.0.1:18080)'
-                      : '尚未部署本机模型，请先点击上方「部署」'
+                      ? '开启本机模型'
+                      : '请先部署模型'
                 }
                 onClick={toggleLocalModel}
               >
@@ -783,6 +754,7 @@ export function App() {
                 onRustPlusChange={applyRustPlusState}
                 onLookupMember={lookupMember}
                 onOpenMinimap={() => setView('minimap')}
+                onOpenRustPlusSettings={() => openSettings('rustplus')}
                 onNotify={notify}
               />
             </div>
@@ -796,7 +768,14 @@ export function App() {
               />
             </div>
             <div class={`view ${view === 'player' ? 'is-active' : 'is-hidden'}`} key="player">
-              <PlayerView request={playerReq} rustplus={rustplus} inputRef={playerInput} t={t} onNotify={notify} />
+              <PlayerView
+                request={playerReq}
+                rustplus={rustplus}
+                inputRef={playerInput}
+                t={t}
+                onGoRustPlus={() => setView('rustplus')}
+                onNotify={notify}
+              />
             </div>
             <div class={`view ${view === 'translate' ? 'is-active' : 'is-hidden'}`} key="translate">
               <TranslateView
@@ -821,6 +800,7 @@ export function App() {
                 onDeployLocal={() => deployLocalModel()}
                 onCancelLocalDeploy={cancelLocalModelDeploy}
                 onToggleLocalEngine={toggleLocalModel}
+                onOpenBot={() => setView('bot')}
                 onNotify={notify}
               />
             </div>
@@ -856,7 +836,7 @@ export function App() {
                 onDeployLocal={deployLocalModel}
                 onCancelLocalDeploy={cancelLocalModelDeploy}
                 onToggleLocalEngine={toggleLocalModel}
-                onOpenEnvSetup={() => setEnvModalOpen(true)}
+                onOpenEnvSetup={() => openSettings('env')}
                 onNotify={notify}
               />
             </div>
@@ -866,6 +846,7 @@ export function App() {
 
       <EnvSetupModal
         open={envModalOpen}
+        initialTab={settingsTab}
         gatewayUrl={settings.gatewayUrl}
         settings={settings}
         uiLang={uiLang}
@@ -877,6 +858,7 @@ export function App() {
         onClose={closeEnvModal}
         onChangeUiLang={handleChangeUiLang}
         onUpdateSettings={updateSettings}
+        onRustPlusChange={applyRustPlusState}
         onRunEnvSetup={runOneClickEnvSetup}
         onEngineChange={setEngine}
         onNotify={notify}

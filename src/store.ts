@@ -24,6 +24,23 @@ const ENV_GATEWAY_URL = (import.meta as unknown as { env?: Record<string, string
   ?.VITE_DEFAULT_GATEWAY_URL?.trim();
 export const DEFAULT_GATEWAY_URL = ENV_GATEWAY_URL || 'https://api.scrapbox.example.com';
 
+export function isPlaceholderGatewayUrl(url?: string): boolean {
+  const raw = (url || '').trim();
+  if (!raw) return true;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'api.scrapbox.example.com' || host.endsWith('.example.com');
+  } catch {
+    const low = raw.toLowerCase();
+    return low.includes('api.scrapbox.example.com') || low.includes('.example.com');
+  }
+}
+
+export function clampUiScale(value: unknown): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? value : 1;
+  return Math.round(Math.min(1.25, Math.max(0.8, num)) * 100) / 100;
+}
+
 const VALID_TIERS: TranslationTier[] = ['local', 'hybrid', 'custom'];
 const VALID_DS_POLICIES: DsRoutePolicy[] = ['smart', 'always'];
 const VALID_CUSTOM_POLICIES: CustomApiPolicy[] = ['always', 'smart'];
@@ -59,6 +76,7 @@ export const DEFAULT_SETTINGS: Settings = {
   translatePrefs: { ...DEFAULT_TRANSLATE_PREFS },
   uiLang: 'auto',
   closeAction: 'ask',
+  uiScale: 1,
 };
 
 function sanitizeGlossary(list: unknown): GlossaryEntry[] {
@@ -109,7 +127,10 @@ export function loadSettings(): Settings {
     if (!raw) return { ...DEFAULT_SETTINGS, translatePrefs: { ...DEFAULT_TRANSLATE_PREFS } };
     const parsed = JSON.parse(raw) as Omit<Partial<Settings>, 'tier'> & { tier?: string };
     const rawUrl = typeof parsed.gatewayUrl === 'string' ? parsed.gatewayUrl.trim().replace(/\/+$/, '') : '';
-    const gatewayUrl = !rawUrl || rawUrl === 'http://127.0.0.1:8799' ? DEFAULT_GATEWAY_URL : rawUrl;
+    const gatewayUrl =
+      !rawUrl || rawUrl === 'http://127.0.0.1:8799' || rawUrl === 'https://api.scrapbox.example.com'
+        ? DEFAULT_GATEWAY_URL
+        : rawUrl;
     // 兼容旧版 'cloud' 档位：自动迁移为 DS API 优化 + 全程官方 DS API 策略
     const migratedFromCloud = parsed.tier === 'cloud';
     const tier: TranslationTier = migratedFromCloud
@@ -154,6 +175,7 @@ export function loadSettings(): Settings {
       closeAction: VALID_CLOSE_ACTIONS.includes(parsed.closeAction as CloseAction)
         ? (parsed.closeAction as CloseAction)
         : DEFAULT_SETTINGS.closeAction,
+      uiScale: clampUiScale((parsed as Partial<Settings>).uiScale),
     };
   } catch {
     return { ...DEFAULT_SETTINGS, translatePrefs: { ...DEFAULT_TRANSLATE_PREFS } };

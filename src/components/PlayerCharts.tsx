@@ -95,7 +95,7 @@ export function PlayerRadarChart({ p }: { p: PlayerStats }) {
   return (
     <section class="card viz-card">
       <header class="card-head">
-        <h3>五维能力曲线</h3>
+        <h3>能力概览</h3>
         <span class="tag tag-ok mono-num">综合指数 {avgScore}</span>
       </header>
       <div class="radar-wrap">
@@ -236,7 +236,7 @@ export function CombatGaugesPanel({ p }: { p: PlayerStats }) {
   return (
     <section class="card viz-card">
       <header class="card-head">
-        <h3>射击精度与弹道去向</h3>
+        <h3>射击精度</h3>
         <span class="muted mono-num">
           {rs ? `${compact(rs.combat.bulletsFired)} 发子弹` : `${compact(p.kills)} 杀`}
         </span>

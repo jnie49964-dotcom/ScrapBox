@@ -1,6 +1,6 @@
 [package]
 name = "scrapbox"
-version = "0.5.3"
+version = "0.5.4"
 description = "ScrapBox v3 - Rust Companion Desktop"
 edition = "2021"
 build = "build.rs"

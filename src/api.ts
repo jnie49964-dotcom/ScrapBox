@@ -1,4 +1,4 @@
-import { DEFAULT_GATEWAY_URL, DEFAULT_TRANSLATE_PREFS, loadSettings } from './store';
+import { clampUiScale, DEFAULT_GATEWAY_URL, DEFAULT_TRANSLATE_PREFS, isPlaceholderGatewayUrl, loadSettings } from './store';
 import type {
   AppUpdateInfo,
   BotConfig,
@@ -56,7 +56,7 @@ declare global {
   }
 }
 
-export const APP_VERSION = '0.5.3';
+export const APP_VERSION = '0.5.4';
 
 export function isTauriRuntime(): boolean {
   return Boolean(typeof window !== 'undefined' && window.__TAURI_INTERNALS__?.invoke);
@@ -82,6 +82,22 @@ export function desktopWindowAction(cmd: string): boolean {
     // 浏览器预览环境或 IPC 不可用时忽略
   }
   return false;
+}
+
+/** 设置界面缩放比例（桌面端调用原生 WebView zoom，预览模式回退 CSS zoom） */
+export function setDesktopZoom(scale: number): void {
+  const clamped = clampUiScale(scale);
+  if (desktopWindowAction(`win:zoom:${clamped.toFixed(2)}`)) {
+    if (typeof document !== 'undefined') {
+      const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string };
+      style.zoom = '';
+    }
+    return;
+  }
+  if (typeof document !== 'undefined') {
+    const style = document.documentElement.style as CSSStyleDeclaration & { zoom?: string };
+    style.zoom = clamped === 1 ? '' : String(clamped);
+  }
 }
 
 /** 退出桌面端进程（向原生壳发送 win:quit）；非原生壳返回 false 供前端降级提示 */
@@ -674,6 +690,11 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message))) {
+      throw new Error('连接超时，请检查网关地址或网络');
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
   }
@@ -682,21 +703,21 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
 function gatewayErrorMessage(code?: string, status?: number): string {
   switch (code) {
     case 'paused_by_admin':
-      return '服务端管理员已暂停云端翻译';
+      return '云端翻译已被管理员暂停';
     case 'kill_switch':
-      return '服务端云端翻译总开关已关闭';
+      return '云端翻译已关闭';
     case 'daily_budget_exhausted':
-      return '服务端今日云端翻译额度已用完';
+      return '今日云端额度已用完';
     case 'upstream_not_configured':
-      return '服务端未配置云端翻译密钥';
+      return '服务端未配置密钥';
     case 'rate_limit_exceeded':
-      return '请求过于频繁，请稍候再试';
+      return '请求过于频繁，请稍后再试';
     case 'invalid_invite_code':
-      return '中转服务邀请码不正确';
+      return '邀请码不正确';
     case 'upstream_timeout':
-      return '云端翻译超时，请重试';
+      return '云端翻译超时';
     case 'admin_not_configured':
-      return '服务器未启用管理员口令 (ADMIN_TOKEN)';
+      return '服务端未设置 ADMIN_TOKEN';
     case 'forbidden':
       return '管理员口令不正确';
     default:
@@ -788,6 +809,9 @@ export async function clearVault(): Promise<VaultStatus> {
 
 export async function checkGatewayStatus(gatewayUrl?: string): Promise<GatewayStatus> {
   const base = normalizeGatewayUrl(gatewayUrl || loadSettings().gatewayUrl);
+  if (isPlaceholderGatewayUrl(base)) {
+    throw new Error('尚未配置云端节点地址');
+  }
   const t0 = performance.now();
   const res = await fetchWithTimeout(`${base}/v1/status`, { method: 'GET' }, 5000);
   const pingMs = Math.max(1, Math.round(performance.now() - t0));
@@ -940,6 +964,9 @@ function normalizeModelItem(raw: Partial<ModelReleaseItem>, index: number): Mode
 /** 从网关拉取可下载模型清单 */
 export async function fetchModelManifest(gatewayUrl?: string): Promise<ModelManifestResponse> {
   const base = normalizeGatewayUrl(gatewayUrl || loadSettings().gatewayUrl);
+  if (isPlaceholderGatewayUrl(base)) {
+    throw new Error('尚未配置云端节点地址');
+  }
   const res = await fetchWithTimeout(`${base}/v1/models/manifest`, { method: 'GET' }, 7000);
   if (!res.ok) {
     throw new Error(`获取模型清单失败 (${res.status})`);
@@ -986,6 +1013,9 @@ function compareSemver(a: string, b: string): number {
 /** 检查客户端云端更新信息 */
 export async function fetchAppUpdate(gatewayUrl?: string): Promise<AppUpdateInfo> {
   const base = normalizeGatewayUrl(gatewayUrl || loadSettings().gatewayUrl);
+  if (isPlaceholderGatewayUrl(base)) {
+    throw new Error('尚未配置云端节点地址');
+  }
   const res = await fetchWithTimeout(`${base}/v1/app/update`, { method: 'GET' }, 7000);
   if (!res.ok) {
     throw new Error(`检查客户端更新失败 (${res.status})`);
@@ -1931,8 +1961,8 @@ async function callCloudTranslate(
       protectedEntities: [],
       error:
         err instanceof Error && err.name === 'AbortError'
-          ? '连接服务器超时，请重试'
-          : '无法连接到翻译服务器，请检查网络或切换「独立本地」',
+          ? '连接超时'
+          : '无法连接翻译服务器，可切换为本机模式',
     };
   }
 }
@@ -2129,7 +2159,7 @@ export async function translateText(
         pCloud: 1,
         fallbackUsed: false,
         protectedEntities: [],
-        error: '尚未配置自定义 API Key，请先在下方「自定义 API 配置」中填写并保存',
+        error: '未配置自定义 API Key',
       };
     }
     await delay(180);
@@ -2167,7 +2197,7 @@ export async function translateText(
       pCloud: 1,
       fallbackUsed: false,
       protectedEntities: [],
-      error: 'DS API 翻译已关闭，请在下方「DS API 优化控制」中开启',
+      error: 'DeepSeek 翻译已关闭',
     };
   }
 
@@ -2202,9 +2232,9 @@ export async function translateText(
         return callCloudTranslate(clean, resolvedSource, resolvedTarget, false, gatewayUrl, prefs, true);
       }
       const msg = notRunning
-        ? '本机翻译模型尚未部署或未启动，请先点击下方「一键部署本机模型」或「开启」'
+        ? '本机翻译模型未部署或未启动'
         : body.error === 'local_engine_timeout'
-          ? '本机模型推理超时，请重试'
+          ? '本机模型推理超时'
           : '本机模型翻译失败，请检查本地引擎状态';
       return {
         ok: false,
@@ -2252,7 +2282,7 @@ export async function translateText(
       pCloud: 0,
       fallbackUsed: false,
       protectedEntities: [],
-      error: '本机翻译服务未响应，请先在下方开启本机翻译包',
+      error: '本机翻译模型未响应',
     };
   }
 }
@@ -2322,13 +2352,13 @@ export async function lookupPlayer(query: string): Promise<PlayerStats> {
   const raw = query.trim();
   const q = raw.toLowerCase();
   if (!q || q.length < 2) {
-    throw new LookupError('invalid_input', '请输入有效的 SteamID64、Steam 主页链接或玩家昵称');
+    throw new LookupError('invalid_input', '请输入 SteamID64、主页链接或昵称');
   }
   if (/^\d+$/.test(raw) && !/^7656\d{13}$/.test(raw)) {
     throw new LookupError(
       'invalid_input',
       'SteamID64 格式不正确',
-      `你输入了 ${raw.length} 位纯数字；标准的 SteamID64 为 17 位、以 7656 开头`
+      `当前 ${raw.length} 位，SteamID64 应为 17 位且以 7656 开头`
     );
   }
 
@@ -2374,11 +2404,11 @@ export async function lookupPlayer(query: string): Promise<PlayerStats> {
         throw new LookupError(
           'not_found',
           '未在 Steam 找到该玩家',
-          '如果输入的是中文/特殊昵称，Steam 自定义 ID 仅支持英文 URL 后缀，建议直接复制 17 位 SteamID64 或主页链接'
+          '不支持中文昵称，请使用 SteamID64 或主页链接'
         );
       }
       if (gwRes.status === 429) {
-        throw new LookupError('rate_limited', '查询过于频繁，触发了中转站限流保护', '请等待 10–30 秒后再试');
+        throw new LookupError('rate_limited', '查询过于频繁', '请等待 10–30 秒后再试');
       }
       if (gwRes.status === 400) {
         throw new LookupError('invalid_input', '查询参数格式无法识别', errBody.error);
@@ -2390,7 +2420,7 @@ export async function lookupPlayer(query: string): Promise<PlayerStats> {
       throw err;
     }
     const detail = err instanceof Error && err.name === 'AbortError' ? '连接中转网关超时 (8.5s)' : err instanceof Error ? err.message : undefined;
-    gatewayErr = new LookupError('network', '无法连接中转查询服务器', detail);
+    gatewayErr = new LookupError('network', '无法连接查询服务器', detail);
   }
 
   // 若中转站暂不可达且输入是标准 SteamID64 或社区链接，回退尝试本地 Vite Steam XML 代理
@@ -2450,7 +2480,7 @@ export async function lookupPlayer(query: string): Promise<PlayerStats> {
     }
   }
 
-  throw gatewayErr || new LookupError('network', '查询失败，请检查网络连接后重试');
+  throw gatewayErr || new LookupError('network', '查询失败，请检查网络');
 }
 
 /** 重启桌面端进程（用于切换软件渲染模式后立即生效） */

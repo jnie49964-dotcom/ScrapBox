@@ -120,6 +120,7 @@ export function TitleBar({
           {onOpenEnvSetup && (
             <button
               type="button"
+              data-guide="env"
               class={`tb-btn tb-env-btn ${envBusy ? 'is-busy' : envMissing ? 'is-warn' : ''}`}
               aria-label={t('tb.envTip')}
               title={

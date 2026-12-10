@@ -17,7 +17,7 @@ const sourceExe =
     ? newerExe
     : baseExe;
 const releaseDir = path.join(rootDir, 'release');
-const version = '0.5.3';
+const version = '0.5.4';
 const setupExe = path.join(releaseDir, `ScrapBox-Setup-v${version}.exe`);
 const shaFile = path.join(releaseDir, 'SHA256SUMS.txt');
 const buildEnv = loadReleaseBuildEnv(rootDir);

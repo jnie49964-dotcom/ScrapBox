@@ -243,13 +243,16 @@ export function ModelCoreStage({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const hoverRef = useRef({ active: false, tx: 0, ty: 0, cx: 0, cy: 0, dragYaw: 0, dragging: false, lastX: 0 });
   const visibleRef = useRef(true);
+  const resumeRafRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap || typeof IntersectionObserver === 'undefined') return;
     const io = new IntersectionObserver(
       (entries) => {
-        visibleRef.current = entries.some((e) => e.isIntersecting);
+        const isVis = entries.some((e) => e.isIntersecting);
+        visibleRef.current = isVis;
+        if (isVis) resumeRafRef.current?.();
       },
       { threshold: 0.05 }
     );
@@ -268,14 +271,19 @@ export function ModelCoreStage({
     let disposed = false;
     let w = 320;
     let h = 160;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const startTs = performance.now();
+    let lastDrawTs = 0;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const resize = () => {
       const rect = wrap.getBoundingClientRect();
       w = Math.max(200, Math.round(rect.width));
       h = Math.max(136, Math.round(rect.height));
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       canvas.style.width = `${w}px`;
@@ -283,7 +291,15 @@ export function ModelCoreStage({
     };
 
     resize();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            resize();
+            if (reducedMotion && canAnimate()) {
+              renderFrame(startTs);
+            }
+          })
+        : null;
     ro?.observe(wrap);
 
     const lightDir = { x: -0.45, y: -0.58, z: -0.68 };
@@ -799,11 +815,7 @@ export function ModelCoreStage({
       }
     };
 
-    const tick = (now: number) => {
-      if (disposed) return;
-      raf = window.requestAnimationFrame(tick);
-      if (!pageActive || document.hidden || !visibleRef.current) return;
-
+    const renderFrame = (now: number) => {
       const t = (now - startTs) * 0.001;
       const hover = hoverRef.current;
       hover.cx += (hover.tx - hover.cx) * 0.09;
@@ -859,11 +871,52 @@ export function ModelCoreStage({
       }
     };
 
-    raf = window.requestAnimationFrame(tick);
+    const canAnimate = () => pageActive && !document.hidden && visibleRef.current;
+
+    const tick = (now: number) => {
+      if (disposed) return;
+      if (!canAnimate()) {
+        raf = 0;
+        return;
+      }
+      raf = window.requestAnimationFrame(tick);
+
+      const minIntervalMs = hoverRef.current.active || hoverRef.current.dragging ? 16 : 33;
+      if (now - lastDrawTs < minIntervalMs) return;
+      lastDrawTs = now;
+      renderFrame(now);
+    };
+
+    const scheduleLoop = () => {
+      if (disposed || !canAnimate()) return;
+      if (reducedMotion) {
+        renderFrame(startTs);
+        return;
+      }
+      if (!raf) {
+        lastDrawTs = 0;
+        raf = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onVisibility = () => {
+      if (canAnimate()) {
+        scheduleLoop();
+      } else if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
+    resumeRafRef.current = scheduleLoop;
+    document.addEventListener('visibilitychange', onVisibility);
+    scheduleLoop();
 
     return () => {
       disposed = true;
-      window.cancelAnimationFrame(raf);
+      resumeRafRef.current = null;
+      if (raf) window.cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibility);
       ro?.disconnect();
     };
   }, [vendorMeta.vendor, isCurrent, isRunning, pageActive]);
@@ -907,7 +960,7 @@ export function ModelCoreStage({
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
       onPointerLeave={onPointerLeave}
-      title="支持鼠标悬停倾斜与拖动旋转 3D 模型"
+      title="拖动可旋转"
     >
       <canvas ref={canvasRef} class="mu-stage-canvas" aria-hidden="true" />
       <div class="mu-stage-hud mu-stage-hud-tl">
@@ -924,7 +977,7 @@ export function ModelCoreStage({
         <span>{vendorMeta.archTag}</span>
       </div>
       <div class="mu-stage-hud mu-stage-hud-br">
-        <span>{isCurrent && isRunning ? 'ACTIVE · 推理中' : isCurrent ? 'READY · 当前配置' : '3D 交互预览'}</span>
+        <span>{isCurrent && isRunning ? '运行中' : isCurrent ? '当前' : ''}</span>
       </div>
     </div>
   );

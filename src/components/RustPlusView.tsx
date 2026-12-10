@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
-  clearVault,
   connectRustPlus,
   disconnectRustPlus,
   getRustGameStatus,
@@ -8,17 +7,12 @@ import {
   getRustPushStatus,
   getVaultStatus,
   isDesktopApp,
-  normalizeGatewayUrl,
   openCompanionLogin,
-  parseAndSaveRustCredentials,
   refreshRustPlusState,
-  registerGateway,
   removeSavedRustServer,
   retryRustPushListen,
-  saveRustCredentials,
   setRustAutoConnect,
   setRustPushMode,
-  setRustRelayMode,
   switchRustPlusServer,
   wakeRustPushListen,
 } from '../api';
@@ -26,7 +20,6 @@ import { formatClock, isDaytime, minutesToSwitch } from '../format';
 import type { I18nKey } from '../i18n';
 import { loadSteamNameCache } from '../store';
 import type {
-  CloseAction,
   GameWatchStatus,
   PushListenStatus,
   RustPlusArchiveRecord,
@@ -51,10 +44,9 @@ interface RustPlusViewProps {
   onRustPlusChange: (next: RustPlusState) => void;
   onLookupMember: (steamId: string) => void;
   onOpenMinimap?: () => void;
+  onOpenRustPlusSettings?: () => void;
   onNotify: Notify;
 }
-
-const val = (e: Event) => (e.target as HTMLInputElement | HTMLTextAreaElement).value;
 
 const MODE_LABEL: Record<string, string> = {
   relay: 'Relay v2 中继',
@@ -121,7 +113,7 @@ function getSkyPhase(rp: RustPlusState): 'day' | 'dusk' | 'night' {
 }
 
 export function RustPlusView(props: RustPlusViewProps) {
-  const { active = true, rustplus, minimapEnabled = false, t, onRustPlusChange, onOpenMinimap, onNotify } = props;
+  const { active = true, rustplus, minimapEnabled = false, t, onRustPlusChange, onOpenMinimap, onOpenRustPlusSettings, onNotify } = props;
   const [vault, setVault] = useState<VaultStatus | null>(null);
   const [gameStatus, setGameStatus] = useState<GameWatchStatus | null>(null);
   const [pushStatus, setPushStatus] = useState<PushListenStatus | null>(null);
@@ -202,7 +194,7 @@ export function RustPlusView(props: RustPlusViewProps) {
           if (seq === pushMutationSeqRef.current) setPushStatus(next);
         })
         .catch(() => {});
-      onNotify('已自动获取 Steam 登录凭证并启动后台配对监听，进游戏点配对即可全自动连接', 'success');
+      onNotify('已获取 Steam 凭证，在游戏内点「配对」即可连接', 'success');
     };
     window.addEventListener('scrapbox:rustplus-auth-captured', onAuthCaptured);
     return () => window.removeEventListener('scrapbox:rustplus-auth-captured', onAuthCaptured);
@@ -257,7 +249,7 @@ export function RustPlusView(props: RustPlusViewProps) {
     try {
       const next = await retryRustPushListen();
       if (seq === pushMutationSeqRef.current) setPushStatus(next);
-      onNotify('已触发重新注册游戏内配对监听通道', 'info');
+      onNotify('正在重新注册配对监听', 'info');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '重试监听失败', 'warn');
     } finally {
@@ -272,7 +264,7 @@ export function RustPlusView(props: RustPlusViewProps) {
     try {
       const next = await wakeRustPushListen();
       if (seq === pushMutationSeqRef.current) setPushStatus(next);
-      onNotify('已唤醒配对监听（5 分钟有效窗口），回游戏点配对即可', 'success');
+      onNotify('配对监听已开启，5 分钟内有效', 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '唤醒配对监听失败', 'warn');
     } finally {
@@ -289,10 +281,10 @@ export function RustPlusView(props: RustPlusViewProps) {
       if (seq === pushMutationSeqRef.current) setPushStatus(next);
       onNotify(
         mode === 'cloud'
-          ? '已切换为「台湾云端加速」免梯子收配对'
+          ? '配对通道：云端'
           : mode === 'local'
-            ? '已切换为「仅本机直连 Google」'
-            : '已切换为「智能双通道」（无梯子自动走台湾云端）',
+            ? '配对通道：本机'
+            : '配对通道：智能',
         'success'
       );
     } catch (err) {
@@ -395,7 +387,7 @@ export function RustPlusView(props: RustPlusViewProps) {
                   type="button"
                   class={`btn btn-sm ${minimapEnabled ? 'btn-track-active' : 'btn-ghost'}`}
                   onClick={onOpenMinimap}
-                  title="打开小地图设置（支持 F7 一键开关）"
+                  title="小地图设置 · F7"
                 >
                   <Icon name="map" size={14} />
                   <span>小地图</span>
@@ -570,7 +562,6 @@ export function RustPlusView(props: RustPlusViewProps) {
           onRetry={handleRetryPushListen}
           onWake={handleWakePushListen}
           onModeChange={handleSetPushMode}
-          onLogin={() => void openCompanionLogin()}
         />
       )}
 
@@ -628,22 +619,20 @@ export function RustPlusView(props: RustPlusViewProps) {
       )}
 
       {(!connected || showPair) && (
-        <Pairing
-          {...props}
+        <AutoConnectCard
+          connected={connected}
+          busy={busy}
+          pushBusy={pushBusy}
           vault={vault}
-          intro={!connected}
-          onDone={() => {
-            setShowPair(false);
-            setShowServersDrawer(false);
-          }}
-          onVault={setVault}
+          pushStatus={pushStatus}
+          onConnect={() => void toggle()}
+          onWakePush={() => void handleWakePushListen()}
+          onOpenSettings={onOpenRustPlusSettings}
           onCancel={connected ? () => setShowPair(false) : undefined}
         />
       )}
 
       {connected && <Dashboard {...props} archiveFeed={archiveFeed} />}
-
-      <Advanced {...props} vault={vault} onVault={setVault} pushMode={pushStatus?.mode || 'auto'} />
     </div>
   );
 }
@@ -691,8 +680,8 @@ function GameWatchBar({
       ? `Rust 运行中 · ${gameStatus.serverName} (${addr})`
       : `Rust 运行中 · 当前服务器 ${addr}`
     : inLobby
-      ? 'Rust 已启动 · 当前在大厅（进入服务器后自动侦测）'
-      : '游戏侦测待命 · 启动 Rust 进服后将实时识别服务器并自动重连老服';
+      ? 'Rust 已启动 · 大厅'
+      : '等待 Rust 启动';
 
   return (
     <section class={`rp-watch-bar ${stateCls} view-in`} aria-label="实时游戏服务器侦测">
@@ -709,7 +698,7 @@ function GameWatchBar({
                   <span>已匹配并接入：{gameStatus.matchedServerName || rustplus.serverName || '当前服务器'}</span>
                 )
               ) : (
-                <span>首次进此服 · 回游戏按 ESC → Rust+ → 点「配对」即可自动接入（无需浏览器插件）</span>
+                <span>新服务器 · 在游戏内 Esc → Rust+ → 配对</span>
               )}
             </div>
           )}
@@ -746,14 +735,12 @@ function PushListenBar({
   onRetry,
   onWake,
   onModeChange,
-  onLogin,
 }: {
   pushStatus: PushListenStatus;
   busy: boolean;
   onRetry: () => void;
   onWake: () => void;
   onModeChange: (mode: 'auto' | 'cloud' | 'local') => void;
-  onLogin: () => void;
 }) {
   const isListening = pushStatus.status === 'listening';
   const isRegistering = pushStatus.status === 'registering';
@@ -763,20 +750,20 @@ function PushListenBar({
 
   const transportTag =
     pushStatus.transport === 'cloud'
-      ? '台湾云端加速'
+      ? '云端'
       : pushStatus.transport === 'local'
-        ? '本机直连'
+        ? '本机'
         : '';
 
   const titleText = isListening
-    ? `配对推送监听运行中${transportTag ? `（${transportTag}）` : ''}`
+    ? `配对监听中${transportTag ? ` · ${transportTag}` : ''}`
     : isRegistering
-      ? `正在建立${pushStatus.transport === 'cloud' ? '台湾云端' : '原生'}配对推送通道…`
+      ? '正在建立配对通道'
       : isStandby
-        ? '云端配对监听已休眠（省流待机）'
+        ? '配对监听已休眠'
         : isError
-          ? '配对推送监听异常'
-          : '等待登录 Steam 以开启游戏内自动配对监听';
+          ? '配对监听异常'
+          : '登录 Steam 后开启配对监听';
 
   return (
     <section class={`rp-watch-bar ${stateCls} view-in`} aria-label="Rust+ 原生配对监听状态">
@@ -802,12 +789,6 @@ function PushListenBar({
             { value: 'local', label: '本机' },
           ]}
         />
-        {pushStatus.status === 'idle' && (
-          <button type="button" class="btn btn-primary btn-sm" onClick={onLogin}>
-            <Icon name="globe" size={13} />
-            软件内登录 Steam（免复制）
-          </button>
-        )}
         {isStandby && (
           <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={onWake}>
             {busy ? <span class="spinner" /> : <Icon name="radio" size={13} />}
@@ -1097,7 +1078,7 @@ function Dashboard({
                 ))}
               </div>
             ) : (
-              <p class="rp-events-calm">海域平稳 · 暂无货船 / 武直 / 密码箱刷点</p>
+              <p class="rp-events-calm">暂无地图事件</p>
             )}
           </div>
         </section>
@@ -1265,8 +1246,8 @@ function Dashboard({
           ) : (
             <div class="rp-feed-empty">
               <Icon name="activity" size={18} />
-              <p>实时监听中</p>
-              <small class="muted">队友死亡/重生坐标、上下线与地图刷点将自动记录并显示在这里</small>
+              <p>监听中</p>
+              <small class="muted">队友动态与地图事件将显示在这里</small>
             </div>
           )}
         </section>
@@ -1275,492 +1256,144 @@ function Dashboard({
   );
 }
 
-/* ---------------- 配对：智能导入与真实直连 ---------------- */
+/* ---------------- 自动连接引导（保留动画双步卡片，手动参数收纳进设置） ---------------- */
 
-function Pairing({
+function AutoConnectCard({
+  connected,
+  busy,
+  pushBusy,
   vault,
-  onRustPlusChange,
-  onNotify,
-  intro,
-  onDone,
-  onVault,
+  pushStatus,
+  onConnect,
+  onWakePush,
+  onOpenSettings,
   onCancel,
-}: RustPlusViewProps & { vault: VaultStatus | null; intro: boolean; onDone: () => void; onVault: (v: VaultStatus) => void; onCancel?: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [rawPaste, setRawPaste] = useState('');
-  const [parseNote, setParseNote] = useState('');
-  const [connMode, setConnMode] = useState<'relay' | 'direct'>(() => (vault?.host ? 'direct' : 'relay'));
-  const [creds, setCreds] = useState({
-    steamId: '',
-    playerToken: '',
-    serverId: '',
-    authToken: '',
-    host: vault?.host || '',
-    port: vault?.port ? String(vault.port) : '28082',
-    useProxy: vault?.useProxy ?? true,
-  });
-  const dirtyRef = useRef(false);
-
-  // vault 异步就绪后，若用户未手动改动表单则自动回填直连参数与连接模式
-  useEffect(() => {
-    if (!vault || dirtyRef.current) return;
-    setConnMode(vault.host ? 'direct' : 'relay');
-    setCreds((prev) => ({
-      ...prev,
-      host: vault.host || '',
-      port: vault.port ? String(vault.port) : '28082',
-      useProxy: vault.useProxy ?? true,
-    }));
-  }, [vault]);
-
-  const updateCreds = (patch: Partial<typeof creds>) => {
-    dirtyRef.current = true;
-    setCreds((prev) => ({ ...prev, ...patch }));
-  };
-
-  const handleImport = async () => {
-    if (!rawPaste.trim() || busy) return;
-    setBusy(true);
-    try {
-      const res = await parseAndSaveRustCredentials(rawPaste);
-      onVault(res.vault);
-      setRawPaste('');
-      const missingText = res.missingFields.length > 0 ? `；还缺少：${res.missingFields.join('、')}` : '，参数已齐全可直接连接';
-      const msg = `已识别并保存 ${res.parsedFields.join(', ')}${missingText}`;
-      setParseNote(msg);
-      onNotify(msg, res.missingFields.length === 0 ? 'success' : 'info');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '识别失败';
-      setParseNote(msg);
-      onNotify(msg, 'warn');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleConnect = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const next = await connectRustPlus();
-      onRustPlusChange(next);
-      onDone();
-      onNotify(`已连接 ${next.serverName || 'Rust+'}`, 'success');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Rust+ 连接失败', 'warn');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleManualSubmit = async (e: Event) => {
-    e.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    try {
-      const nextVault = await saveRustCredentials(
-        connMode === 'relay'
-          ? {
-              steamId: creds.steamId,
-              serverId: creds.serverId,
-              playerToken: creds.playerToken,
-              authToken: creds.authToken,
-            }
-          : {
-              steamId: creds.steamId,
-              serverId: '',
-              playerToken: creds.playerToken,
-              authToken: creds.authToken,
-              host: creds.host,
-              port: Number(creds.port || 0),
-              useProxy: creds.useProxy,
-            }
-      );
-      onVault(nextVault);
-      if (!nextVault.hasRustCredentials) {
-        onNotify(`凭据已保存，但仍缺少：${(nextVault.missingFields || []).join('、')}`, 'warn');
-        return;
-      }
-      const next = await connectRustPlus();
-      onRustPlusChange(next);
-      onDone();
-      onNotify(`已连接 ${next.serverName || 'Rust+'}`, 'success');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '保存或连接失败', 'warn');
-    } finally {
-      setBusy(false);
-    }
-  };
-
+}: {
+  connected: boolean;
+  busy: boolean;
+  pushBusy: boolean;
+  vault: VaultStatus | null;
+  pushStatus: PushListenStatus | null;
+  onConnect: () => void;
+  onWakePush: () => void;
+  onOpenSettings?: () => void;
+  onCancel?: () => void;
+}) {
   const desktop = isDesktopApp();
+
+  if (connected && onCancel) {
+    return (
+      <section class="card rp-pair-tip view-in">
+        <div class="rp-pair-tip-copy">
+          <Icon name="radio" size={16} />
+          <span>在游戏内按 Esc → Rust+ → 点击「配对」即可接入新服务器</span>
+        </div>
+        <div class="row-actions">
+          {onOpenSettings && (
+            <button type="button" class="btn btn-ghost btn-sm" onClick={onOpenSettings}>
+              手动填写
+            </button>
+          )}
+          <button type="button" class="link-btn" onClick={onCancel}>
+            收起
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const pushTag =
+    pushStatus?.status === 'listening'
+      ? { cls: 'tag-ok', text: '监听中' }
+      : pushStatus?.status === 'standby'
+        ? { cls: '', text: '已休眠' }
+        : { cls: '', text: '第 2 步' };
 
   return (
     <section class="pairing view-in">
-      {intro && (
-        <div class="pair-intro">
-          <span class="pair-icon">
-            <Icon name="link" size={22} />
-          </span>
-          <div class="pair-intro-copy">
-            <h2>连接你的 Rust+</h2>
-            <p>已接入真实 Facepunch Relay v2 与服务器直连协议。所有凭据仅加密保存在本机 0600 保险箱，连上后实时同步昼夜、队友与队伍发送。</p>
-            <div class="pair-perks">
-              <span>
-                <Icon name="clock" size={12} /> 实时昼夜 / 人数
-              </span>
-              <span>
-                <Icon name="mapPin" size={12} /> 队友位置 / 事件
-              </span>
-              <span>
-                <Icon name="translate" size={12} /> 译文直发队频
-              </span>
-            </div>
+      <div class="pair-intro">
+        <span class="pair-icon">
+          <img src="/rust-logo.png" alt="Rust" class="pair-rust-logo" draggable={false} />
+        </span>
+        <div class="pair-intro-copy">
+          <h2>连接 Rust+</h2>
+          <p>同步昼夜、队友与地图事件。凭据仅加密保存在本机。</p>
+          <div class="pair-perks">
+            <span>
+              <Icon name="clock" size={12} /> 昼夜与人数
+            </span>
+            <span>
+              <Icon name="mapPin" size={12} /> 队友位置
+            </span>
+            <span>
+              <Icon name="translate" size={12} /> 发送译文
+            </span>
           </div>
-          <PairingBannerArt />
         </div>
-      )}
-      <div class="pair-grid">
-        <div class="pair-card">
+        <PairingBannerArt />
+      </div>
+
+      <div class="pair-grid rp-step-grid">
+        <div class="pair-card rp-step-card">
           <PairCardArt variant="browser" />
           <div class="pair-head">
             <span class="pair-badge-icon is-warm">
               <Icon name="globe" size={14} />
             </span>
-            <h3>官方登录与智能导入</h3>
-            <span class="badge">推荐</span>
+            <h3>登录 Steam</h3>
+            <span class={vault?.hasRustCredentials ? 'tag tag-ok' : 'badge'}>
+              {vault?.hasRustCredentials ? '已保存' : '第 1 步'}
+            </span>
           </div>
-          <p>
-            {desktop ? (
+          <p>一次登录即可自动保存凭据，约 14 天有效。</p>
+          <div class="row-actions">
+            {vault?.hasRustCredentials ? (
               <>
-                软件内登录一次（约 14 天有效，国内用户可用 UU/雷神/Watt Toolkit 勾选 Steam 社区加速完成登录）即可自动保存凭据；之后配对推送默认支持台湾云端免梯子接收，进服点「配对」秒连。
+                <button type="button" class="btn btn-primary" disabled={busy} onClick={onConnect}>
+                  {busy ? <span class="spinner" /> : <Icon name="wifi" size={14} />}
+                  立即连接
+                </button>
+                <button type="button" class="btn btn-ghost" disabled={busy} onClick={() => void openCompanionLogin()}>
+                  <Icon name={desktop ? 'globe' : 'external'} size={14} />
+                  重新登录
+                </button>
               </>
             ) : (
-              <>
-                先打开官方登录获取 <code>SteamId / Token</code>，再将登录或配对 JSON 粘贴到下方（支持分段多次粘贴自动合并）。
-              </>
-            )}
-          </p>
-          <textarea
-            class="input rp-paste"
-            placeholder='粘贴 JSON，例如 {"SteamId":"7656...","Token":"..."} 或 {"ip":"...","port":"28082","playerToken":"..."}'
-            value={rawPaste}
-            onInput={(e) => setRawPaste(val(e))}
-          />
-          {parseNote && <p class="muted">{parseNote}</p>}
-          <div class="row-actions">
-            <button type="button" class="btn btn-ghost" disabled={busy} onClick={() => void openCompanionLogin()}>
-              <Icon name={desktop ? 'globe' : 'external'} size={14} />
-              {desktop ? '软件内登录 Steam（免复制）' : '打开官方登录'}
-            </button>
-            <button type="button" class="btn btn-ghost" disabled={busy || !rawPaste.trim()} onClick={handleImport}>
-              识别并保存
-            </button>
-            {vault?.hasRustCredentials && (
-              <button type="button" class="btn btn-primary" disabled={busy} onClick={handleConnect}>
-                {busy ? <span class="spinner" /> : <Icon name="wifi" size={14} />}
-                立即连接
+              <button type="button" class="btn btn-primary" disabled={busy} onClick={() => void openCompanionLogin()}>
+                <Icon name={desktop ? 'globe' : 'external'} size={14} />
+                {desktop ? '登录 Steam' : '打开官方登录'}
               </button>
             )}
           </div>
         </div>
 
-        <form class="pair-card" onSubmit={handleManualSubmit}>
+        <div class="pair-card rp-step-card">
           <PairCardArt variant="ingame" />
           <div class="pair-head">
             <span class="pair-badge-icon is-cool">
               <Icon name="radio" size={14} />
             </span>
-            <h3>手动填写参数连接</h3>
-            <div style="margin-left:auto">
-              <Segmented
-                size="sm"
-                label="连接模式"
-                value={connMode}
-                onChange={(m: 'relay' | 'direct') => {
-                  dirtyRef.current = true;
-                  setConnMode(m);
-                }}
-                options={[
-                  { value: 'relay', label: 'Relay v2' },
-                  { value: 'direct', label: 'IP 端口' },
-                ]}
-              />
-            </div>
+            <h3>游戏内配对</h3>
+            <span class={`tag ${pushTag.cls}`}>{pushTag.text}</span>
           </div>
-          <div class="fields-2">
-            <input
-              class="input input-sm"
-              placeholder={`SteamID64${vault?.maskedSteamId && vault.maskedSteamId !== '未配置' ? `（${vault.maskedSteamId}）` : ''}`}
-              value={creds.steamId}
-              onInput={(e) => updateCreds({ steamId: val(e) })}
-            />
-            <input
-              class="input input-sm"
-              placeholder="PlayerToken（数字）"
-              value={creds.playerToken}
-              onInput={(e) => updateCreds({ playerToken: val(e) })}
-            />
-            {connMode === 'relay' ? (
-              <>
-                <input
-                  class="input input-sm"
-                  placeholder={`ServerID${vault?.maskedServerId && vault.maskedServerId !== '未配置' ? `（${vault.maskedServerId}）` : ''}`}
-                  value={creds.serverId}
-                  onInput={(e) => updateCreds({ serverId: val(e) })}
-                />
-                <input
-                  class="input input-sm"
-                  type="password"
-                  placeholder={vault?.hasAuthToken ? 'AuthToken（已保存，留空保留）' : 'AuthToken（Facepunch 令牌）'}
-                  value={creds.authToken}
-                  onInput={(e) => updateCreds({ authToken: val(e) })}
-                />
-              </>
-            ) : (
-              <>
-                <input
-                  class="input input-sm"
-                  placeholder="服务器 IP（如 148.251.88.24）"
-                  value={creds.host}
-                  onInput={(e) => updateCreds({ host: val(e) })}
-                />
-                <input
-                  class="input input-sm"
-                  placeholder="Rust+ 端口（默认 28082）"
-                  value={creds.port}
-                  onInput={(e) => updateCreds({ port: val(e) })}
-                />
-              </>
-            )}
-          </div>
-          {connMode === 'direct' && (
-            <label class="toggle-row" style="padding:4px 0;border:0">
-              <div>
-                <span>经 Facepunch 代理通道</span>
-                <small>开启后走 wss://companion-rust.facepunch.com/game 转发，无需关闭服务器防火墙</small>
-              </div>
-              <input
-                type="checkbox"
-                class="switch"
-                checked={creds.useProxy}
-                onChange={(e) => updateCreds({ useProxy: (e.target as HTMLInputElement).checked })}
-              />
-            </label>
-          )}
-          <div class="row-actions" style="margin-top:auto">
-            <button type="submit" class="btn btn-primary" disabled={busy}>
-              {busy ? <span class="spinner" /> : <Icon name="wifi" size={15} />}
-              保存并连接
-            </button>
-          </div>
-        </form>
-      </div>
-      {onCancel && (
-        <button type="button" class="link-btn" onClick={onCancel}>
-          取消，保持当前连接
-        </button>
-      )}
-    </section>
-  );
-}
-
-/* ---------------- 高级 ---------------- */
-
-function Advanced({
-  settings,
-  t,
-  onUpdateSettings,
-  onRustPlusChange,
-  onNotify,
-  vault,
-  onVault,
-  pushMode,
-}: RustPlusViewProps & {
-  vault: VaultStatus | null;
-  onVault: (v: VaultStatus) => void;
-  pushMode: 'auto' | 'cloud' | 'local';
-}) {
-  const [busy, setBusy] = useState(false);
-  const [inviteCode, setInviteCode] = useState('');
-  const [gwDraft, setGwDraft] = useState(settings.gatewayUrl);
-
-  useEffect(() => {
-    setGwDraft(settings.gatewayUrl);
-  }, [settings.gatewayUrl]);
-
-  const guard = async (fn: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await fn();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '操作失败', 'warn');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const applyGatewayDraft = () =>
-    guard(async () => {
-      const clean = normalizeGatewayUrl(gwDraft);
-      onUpdateSettings({ gatewayUrl: clean });
-      setGwDraft(clean);
-      const nextVault = await setRustRelayMode(vault?.relayMode || 'auto', clean);
-      onVault(nextVault);
-      await setRustPushMode(pushMode, clean).catch(() => null);
-      onNotify(`已应用服务地址：${clean}`, 'success');
-    });
-
-  const gwDirty = normalizeGatewayUrl(gwDraft) !== normalizeGatewayUrl(settings.gatewayUrl);
-
-  return (
-    <details class="advanced">
-      <summary>
-        <Icon name="chevron" size={15} />
-        高级：中转服务与本机 Rust+ 凭据管理
-      </summary>
-      <div class="advanced-body">
-        <div class="field-group">
-          <h4>
-            <Icon name="lock" size={14} />
-            本机 Rust+ 凭据保险箱
-            <span class={`tag ${vault?.hasRustCredentials ? 'tag-ok' : ''}`}>{vault?.hasRustCredentials ? '已配置' : '未配置'}</span>
-          </h4>
-          <p class="muted">
-            当前账号：{vault?.maskedSteamId || '未配置'} · 目标服务器：{vault?.maskedServerId || '未配置'}
+          <p>
+            进入服务器后按 <kbd>Esc</kbd> → <b>Rust+</b> → 点击「配对」，自动接入。
           </p>
           <div class="row-actions">
-            <button
-              type="button"
-              class="btn btn-text-danger"
-              disabled={busy}
-              onClick={() =>
-                guard(async () => {
-                  const v = await clearVault();
-                  onVault(v);
-                  onRustPlusChange({
-                    connected: false,
-                    connecting: false,
-                    serverName: '',
-                    mapSize: 0,
-                    players: 0,
-                    maxPlayers: 0,
-                    queued: 0,
-                    gameTime: 12,
-                    sunrise: 6,
-                    sunset: 20,
-                    dayLengthMinutes: 45,
-                    members: [],
-                  });
-                  onNotify('已清除本机保存的 Rust+ 凭据并断开连接', 'warn');
-                })
-              }
-            >
-              清除本机 Rust+ 凭据
-            </button>
-          </div>
-        </div>
-
-        <div class="field-group">
-          <h4>
-            <Icon name="shield" size={14} />
-            中转服务与游戏连接线路
-            <span class={`tag ${vault?.hasGatewayToken ? 'tag-ok' : 'tag-warn'}`}>{vault?.hasGatewayToken ? '已激活' : '未激活'}</span>
-          </h4>
-          <p class="muted">玩家查询、云端翻译、国内免梯子配对及 Rust+ 断连加速都经此处台湾网关处理，不记录明文凭据。</p>
-          <div class="pref-block">
-            <span class="pref-label">Rust+ 实时通讯线路（WebSocket）</span>
-            <Segmented
-              size="sm"
-              label="Rust+ 连接线路"
-              value={vault?.relayMode || 'auto'}
-              onChange={(m: 'auto' | 'direct' | 'gateway') =>
-                void guard(async () => {
-                  const v = await setRustRelayMode(m, settings.gatewayUrl);
-                  onVault(v);
-                  onNotify(
-                    m === 'gateway'
-                      ? '已切换为强制台湾中继连接 Rust+'
-                      : m === 'direct'
-                        ? '已切换为仅直连 Facepunch'
-                        : '已设为直连优先 · 连不上自动切换台湾中继',
-                    'success'
-                  );
-                })
-              }
-              options={[
-                { value: 'auto', label: '智能兜底' },
-                { value: 'direct', label: '仅直连' },
-                { value: 'gateway', label: '强制云端中继' },
-              ]}
-            />
-          </div>
-          <div class="fields-2">
-            <input class="input" placeholder="服务地址" value={gwDraft} onInput={(e) => setGwDraft(val(e))} />
-            <input class="input" placeholder="邀请码（选填）" value={inviteCode} onInput={(e) => setInviteCode(val(e))} />
-          </div>
-          <div class="row-actions">
-            <button
-              type="button"
-              class={`btn ${gwDirty ? 'btn-primary' : 'btn-ghost'}`}
-              disabled={busy || !gwDirty}
-              onClick={applyGatewayDraft}
-            >
-              应用
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost"
-              disabled={busy}
-              onClick={() =>
-                guard(async () => {
-                  const clean = normalizeGatewayUrl(gwDraft);
-                  if (clean !== normalizeGatewayUrl(settings.gatewayUrl)) {
-                    onUpdateSettings({ gatewayUrl: clean });
-                    setGwDraft(clean);
-                  }
-                  onVault(await registerGateway(clean, inviteCode.trim() || undefined));
-                  onNotify('中转服务已激活', 'success');
-                })
-              }
-            >
-              激活
-            </button>
-          </div>
-        </div>
-
-        <div class="field-group">
-          <h4>
-            <Icon name="power" size={14} />
-            {t('rp.closeActionTitle')}
-          </h4>
-          <div class="row-actions">
-            <Segmented
-              size="sm"
-              label={t('rp.closeActionTitle')}
-              value={settings.closeAction}
-              onChange={(closeAction: CloseAction) => onUpdateSettings({ closeAction })}
-              options={[
-                { value: 'ask', label: t('rp.closeAsk') },
-                { value: 'tray', label: t('rp.closeTray') },
-                { value: 'exit', label: t('rp.closeExit') },
-              ]}
-            />
-            {settings.closeAction !== 'ask' && (
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm"
-                onClick={() => {
-                  onUpdateSettings({ closeAction: 'ask' });
-                  onNotify(t('rp.closeResetToast'), 'info');
-                }}
-              >
-                {t('rp.closeResetBtn')}
+            {pushStatus?.status === 'standby' && (
+              <button type="button" class="btn btn-primary btn-sm" disabled={pushBusy} onClick={onWakePush}>
+                {pushBusy ? <span class="spinner" /> : <Icon name="radio" size={13} />}
+                开启配对监听
+              </button>
+            )}
+            {onOpenSettings && (
+              <button type="button" class="btn btn-ghost" onClick={onOpenSettings}>
+                手动填写 / 线路设置 ›
               </button>
             )}
           </div>
         </div>
       </div>
-    </details>
+    </section>
   );
 }

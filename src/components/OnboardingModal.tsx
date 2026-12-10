@@ -31,13 +31,14 @@ interface SpotlightBox {
 const GUIDE_STEPS: GuideStepDef[] = [
   {
     selector: '[data-guide="env"]',
-    placement: 'right',
+    placement: 'bottom-left',
     titleKey: 'guide.c1.title',
     descKey: 'guide.c1.desc',
   },
   {
-    selector: '[data-guide="deploy"]',
+    selector: '[data-guide="nav-models"]',
     placement: 'right',
+    view: 'models',
     titleKey: 'guide.c2.title',
     descKey: 'guide.c2.desc',
   },

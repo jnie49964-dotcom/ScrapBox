@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { LookupError, type LookupErrorCode, lookupPlayer } from '../api';
 import {
+  type RecentPlayer,
   accountAge,
   compact,
   countryName,
+  loadRecentPlayers,
   parsePlayerQuery,
+  pushRecentPlayer,
 } from '../format';
 import type { I18nKey } from '../i18n';
 import {
@@ -37,6 +40,7 @@ interface PlayerViewProps {
   rustplus: RustPlusState;
   inputRef?: { current: HTMLInputElement | null };
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
+  onGoRustPlus?: () => void;
   onNotify: Notify;
 }
 
@@ -430,11 +434,12 @@ function enrichFromRustPlus(p: PlayerStats, rustplus: RustPlusState): PlayerStat
   return { ...p, rustplusLive: live };
 }
 
-export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerViewProps) {
+export function PlayerView({ request, rustplus, inputRef, t, onGoRustPlus, onNotify }: PlayerViewProps) {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<LookupFailure | null>(null);
   const [player, setPlayer] = useState<PlayerStats | null>(null);
+  const [recent, setRecent] = useState<RecentPlayer[]>(() => loadRecentPlayers());
   const [tracked, setTracked] = useState<TrackedPlayer[]>(() => loadTrackedPlayers());
   const [trackEvents, setTrackEvents] = useState<TrackEvent[]>(() => loadTrackEvents());
   const [refreshingAll, setRefreshingAll] = useState(false);
@@ -505,6 +510,7 @@ export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerV
       if (id !== reqId.current) return;
       const p = enrichFromRustPlus(rawPlayer, rustplus);
       setPlayer(p);
+      setRecent(pushRecentPlayer({ steamId: p.steamId, name: p.name, avatarTag: p.avatarTag }));
       setNameCache(rememberSteamName(p.steamId, p.name));
       syncTrackedWithPlayer(p, true);
     } catch (e) {
@@ -690,90 +696,153 @@ export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerV
     }
   };
 
-  return (
-    <div class="page page-scroll">
-      <header class="page-head">
-        <div>
-          <h1 class="head-with-icon">
-            <Icon name="user" size={20} />
-            {t('pl.title')}
-          </h1>
-          <p class="head-status">
-            <Icon name="shield" size={13} />
-            {t('pl.subtitle')}
-          </p>
-        </div>
-      </header>
+  const pasteAndSearch = async () => {
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (!clip) {
+        onNotify('剪贴板为空，请先复制 ID 或链接', 'info');
+        inputRef?.current?.focus();
+        return;
+      }
+      void run(clip);
+    } catch {
+      onNotify('剪贴板为空，请先复制 ID 或链接', 'info');
+      inputRef?.current?.focus();
+    }
+  };
 
-      <div class="search-wrap">
-        <form
-          class="search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            run(query);
-          }}
-        >
-          <Icon name="search" size={17} />
-          <input
-            ref={inputRef}
-            value={query}
-            aria-label={t('pl.title')}
-            placeholder={t('pl.placeholder')}
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-          />
-          {query && !loading && (
-            <button type="button" class="icon-btn" aria-label={t('pl.resetBtn')} onClick={reset}>
-              <Icon name="close" size={15} />
-            </button>
-          )}
-          <button type="submit" class="btn btn-primary" disabled={loading || !query.trim()}>
-            {loading ? <span class="spinner" /> : t('pl.searchBtn')}
+  const isLanding = !loading && !error && !player;
+  const shortcutLabel =
+    typeof navigator !== 'undefined' && /mac|darwin/i.test(navigator.platform || navigator.userAgent)
+      ? '⌘P'
+      : 'Ctrl+P';
+
+  const searchForm = (centered: boolean) => (
+    <div class={`search-wrap ${centered ? 'pl-search-wrap' : ''}`}>
+      <form
+        class="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(query);
+        }}
+      >
+        <Icon name="search" size={17} />
+        <input
+          ref={inputRef}
+          value={query}
+          aria-label={t('pl.title')}
+          placeholder={t('pl.placeholder')}
+          onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+        />
+        {query && !loading && (
+          <button type="button" class="icon-btn" aria-label={t('pl.resetBtn')} onClick={reset}>
+            <Icon name="close" size={15} />
           </button>
-        </form>
-        <p class={`search-hint ${parsed.kind === 'empty' ? 'is-hidden' : ''}`}>{parsed.hint || ' '}</p>
-      </div>
+        )}
+        {centered && !query && <kbd class="pl-kbd">{shortcutLabel}</kbd>}
+        <button type="submit" class="btn btn-primary" disabled={loading || !query.trim()}>
+          {loading ? <span class="spinner" /> : t('pl.searchBtn')}
+        </button>
+      </form>
+      <p class={`search-hint ${parsed.kind === 'empty' ? 'is-hidden' : ''}`}>{parsed.hint || ' '}</p>
+    </div>
+  );
 
-      {loading && <ProfileSkeleton />}
+  return (
+    <div class={`page page-scroll pl-page ${isLanding ? 'is-landing' : ''}`}>
+      {isLanding ? (
+        <div class="pl-landing view-in">
+          <header class="pl-landing-head">
+            <h1>{t('pl.title')}</h1>
+            <p class="pl-landing-sub">
+              <Icon name="shield" size={13} />
+              {t('pl.subtitle')}
+            </p>
+          </header>
 
-      {!loading && error && (
-        <PlayerErrorCard
-          error={error}
-          members={rustplus.members}
-          t={t}
-          onRetry={() => run(query)}
-          onReset={reset}
-          onPickSample={run}
-        />
-      )}
+          {searchForm(true)}
 
-      {!loading && !error && !player && (
-        <EmptyState
-          rustplus={rustplus}
-          nameCache={nameCache}
-          tracked={tracked}
-          trackEvents={trackEvents}
-          refreshingAll={refreshingAll}
-          refreshingIds={refreshingIds}
-          t={t}
-          onPick={run}
-          onAddTracked={addTrackedByQuery}
-          onRemoveTracked={removeTracked}
-          onUpdateNote={updateTrackedNote}
-          onRefreshOne={(sid) => void refreshSingleTracked(sid, false)}
-          onRefreshAll={() => void refreshAllTracked(false)}
-          onClearEvents={clearTrackEvents}
-        />
-      )}
+          <div class="pl-quick-bar">
+            <button type="button" class="chip pl-paste-chip" onClick={() => void pasteAndSearch()}>
+              <Icon name="copy" size={12} />
+              粘贴查询
+            </button>
+            <span class="pl-quick-sep" aria-hidden="true" />
+            {recent.length > 0 ? (
+              <>
+                <span class="muted">最近</span>
+                {recent.slice(0, 4).map((r) => (
+                  <button key={r.steamId} type="button" class="chip" onClick={() => void run(r.steamId)}>
+                    {r.name}
+                  </button>
+                ))}
+              </>
+            ) : (
+              <span class="pl-format-hints">
+                支持 <code>SteamID64</code> · <code>/profiles/</code> · <code>/id/</code>
+              </span>
+            )}
+          </div>
 
-      {!loading && player && (
-        <Profile
-          p={enrichFromRustPlus(player, rustplus)}
-          trackedItem={tracked.find((x) => x.steamId === player.steamId)}
-          t={t}
-          onCopy={copy}
-          onToggleTrack={toggleTrackFromProfile}
-          onUpdateNote={updateTrackedNote}
-        />
+          <EmptyState
+            rustplus={rustplus}
+            nameCache={nameCache}
+            tracked={tracked}
+            trackEvents={trackEvents}
+            refreshingAll={refreshingAll}
+            refreshingIds={refreshingIds}
+            t={t}
+            onPick={run}
+            onAddTracked={addTrackedByQuery}
+            onRemoveTracked={removeTracked}
+            onUpdateNote={updateTrackedNote}
+            onRefreshOne={(sid) => void refreshSingleTracked(sid, false)}
+            onRefreshAll={() => void refreshAllTracked(false)}
+            onClearEvents={clearTrackEvents}
+            onGoRustPlus={onGoRustPlus}
+          />
+        </div>
+      ) : (
+        <>
+          <header class="page-head">
+            <div>
+              <h1 class="head-with-icon">
+                <Icon name="user" size={20} />
+                {t('pl.title')}
+              </h1>
+              <p class="head-status">
+                <Icon name="shield" size={13} />
+                {t('pl.subtitle')}
+              </p>
+            </div>
+          </header>
+
+          {searchForm(false)}
+
+          {loading && <ProfileSkeleton />}
+
+          {!loading && error && (
+            <PlayerErrorCard
+              error={error}
+              members={rustplus.members}
+              t={t}
+              onRetry={() => run(query)}
+              onReset={reset}
+              onPickSample={run}
+            />
+          )}
+
+          {!loading && player && (
+            <Profile
+              p={enrichFromRustPlus(player, rustplus)}
+              trackedItem={tracked.find((x) => x.steamId === player.steamId)}
+              t={t}
+              onCopy={copy}
+              onToggleTrack={toggleTrackFromProfile}
+              onUpdateNote={updateTrackedNote}
+            />
+          )}
+        </>
       )}
     </div>
   );
@@ -786,39 +855,37 @@ const ERR_META: Record<
   { badge: string; tips: string[] }
 > = {
   invalid_input: {
-    badge: '参数格式',
+    badge: '格式错误',
     tips: [
-      'SteamID64 必须是 17 位纯数字且以 7656 开头，例如 76561199003043472',
-      '也可直接粘贴完整链接：steamcommunity.com/profiles/... 或 /id/...',
+      'SteamID64 为 17 位数字，以 7656 开头',
+      '也可粘贴 Steam 主页链接',
     ],
   },
   not_found: {
-    badge: '未找到账号',
+    badge: '未找到',
     tips: [
-      '请检查 SteamID64 是否少位或多了空格',
-      'Steam 接口无法按中文显示昵称搜索，仅支持 17 位 ID 或英文个人主页 /id/ 后缀',
-      '如果是刚在游戏里看到的玩家，建议在游戏内 Shift+Tab 复制其主页链接再粘贴查询',
+      '检查 SteamID64 是否有误',
+      '不支持中文昵称搜索',
+      '可在游戏内 Shift+Tab 复制主页链接',
     ],
   },
   rate_limited: {
     badge: '频率限制',
     tips: [
-      '触发了网关防刷限流保护，请等待 10–30 秒后再点击重试',
-      '已查询过的同一账号会被网关短时缓存，稍后即可快速命中',
+      '请求过于频繁，请稍后重试',
     ],
   },
   network: {
     badge: '网络异常',
     tips: [
-      '当前客户端未能连上配置的云端中转节点',
-      '可前往「翻译」页的「服务器翻译控制」卡片点击「刷新状态」检测节点连通性',
+      '无法连接中转服务器',
+      '可在「翻译」页刷新服务器状态',
     ],
   },
   upstream: {
-    badge: '上游波动',
+    badge: 'Steam 异常',
     tips: [
-      'Steam 官方社区/API 接口刚刚响应异常或超时',
-      '通常是 Steam 社区短时抽风，等待几秒后重试即可',
+      'Steam 暂时无响应，请稍后重试',
     ],
   },
 };
@@ -905,6 +972,7 @@ function EmptyState({
   onRefreshOne,
   onRefreshAll,
   onClearEvents,
+  onGoRustPlus,
 }: {
   rustplus: RustPlusState;
   nameCache: Record<string, string>;
@@ -920,6 +988,7 @@ function EmptyState({
   onRefreshOne: (steamId: string) => void;
   onRefreshAll: () => void;
   onClearEvents: () => void;
+  onGoRustPlus?: () => void;
 }) {
   const clanMembers = rustplus.clanMembers ?? [];
   const teamMembers = rustplus.members ?? [];
@@ -1127,7 +1196,16 @@ function EmptyState({
             {filteredTeam.length === 0 && <p class="muted empty-text">没有匹配的队伍成员</p>}
           </div>
         ) : (
-          <p class="muted empty-text">{t('pl.rosterEmpty')}</p>
+          <div class="pl-roster-empty">
+            <Icon name="users" size={20} />
+            <p>{t('pl.rosterEmpty')}</p>
+            {!rustplus.connected && onGoRustPlus && (
+              <button type="button" class="btn btn-ghost btn-sm" onClick={onGoRustPlus}>
+                <Icon name="link" size={13} />
+                前往 Rust+
+              </button>
+            )}
+          </div>
         )}
       </section>
 
@@ -1376,12 +1454,12 @@ function buildFlags(p: PlayerStats): Flag[] {
     } else flags.push({ tone: 'ok', text: '无封禁记录', icon: 'shield' });
   }
   if (p.tradeBanState) flags.push({ tone: 'warn', text: `交易封禁：${p.tradeBanState}` });
-  if (p.isLimitedAccount) flags.push({ tone: 'warn', text: '受限账号（未解锁消费门槛）' });
+  if (p.isLimitedAccount) flags.push({ tone: 'warn', text: '受限账号' });
   const age = accountAge(p.accountCreated);
   if (age) flags.push(age.months < 12 ? { tone: 'warn', text: `新账号 · ${age.label}`, icon: 'calendar' } : { tone: 'ok', text: `${age.label}老号`, icon: 'calendar' });
-  if (p.profilePrivate) flags.push({ tone: 'warn', text: '资料私密，部分数据不可见', icon: 'lock' });
+  if (p.profilePrivate) flags.push({ tone: 'warn', text: '资料私密', icon: 'lock' });
   else if (!p.statsUnavailable && ((p.headshotPct >= 55 && p.kills >= 200) || (p.kdRatio >= 6 && p.hoursPlayed < 1000)))
-    flags.push({ tone: 'bad', text: '数据明显高于常见水平，建议留意' });
+    flags.push({ tone: 'bad', text: '数据异常偏高' });
   if (p.hoursLast2Weeks !== undefined) flags.push({ tone: 'info', text: `近两周玩了 ${p.hoursLast2Weeks} 小时`, icon: 'clock' });
   return flags;
 }
@@ -1690,7 +1768,7 @@ function Profile({
       case 'social':
         return rs ? `开领地柜 ${compact(rs.building.cupboardOpened)} · 语音 ${formatSecondsCompact(rs.exploration.speakingSec)} · 音符 ${compact(rs.exploration.instrumentNotes)}` : '';
       case 'other':
-        return '未被固定分类覆盖的附加原始指标';
+        return '其他指标';
     }
   };
 
@@ -1870,22 +1948,22 @@ function Profile({
           <header class="card-head">
             <h3 class="head-with-icon">
               <Icon name={p.profilePrivate ? 'lock' : 'info'} size={15} />
-              {p.profilePrivate ? '对方将 Steam 资料设为私密' : '对方隐藏了 Steam 游戏详情'}
+              {p.profilePrivate ? 'Steam 资料为私密' : '游戏详情未公开'}
             </h3>
-            <span class="tag tag-warn">受 Steam 隐私限制</span>
+            <span class="tag tag-warn">隐私限制</span>
           </header>
           <div class="grid-2">
             <div class="privacy-col">
               <span class="privacy-title is-ok">
-                <Icon name="check" size={13} /> 已公开获取
+                <Icon name="check" size={13} /> 可获取
               </span>
-              <p>头像、昵称、SteamID64、在线状态、VAC/游戏封禁记录、账号注册年限{rp ? '、Rust+ 实时坐标与队伍状态' : ''}</p>
+              <p>头像、昵称、SteamID64、在线状态、封禁记录、注册年限{rp ? '、Rust+ 位置与队伍' : ''}</p>
             </div>
             <div class="privacy-col">
               <span class="privacy-title is-warn">
-                <Icon name="lock" size={13} /> 暂不可读取
+                <Icon name="lock" size={13} /> 不可获取
               </span>
-              <p>Rust 累计总时长、击杀/死亡比（K/D）、命中率、爆头率、武器消耗与 105 项游戏生涯统计</p>
+              <p>游戏时长、K/D、命中率、爆头率与生涯统计</p>
             </div>
           </div>
         </section>
@@ -1897,7 +1975,7 @@ function Profile({
           <Icon name="search" size={14} />
           <input
             type="text"
-            placeholder="筛选全部回传字段（支持中文名称或原始字段名，如 metal、rocket、wood）…"
+            placeholder="筛选字段，如 metal、rocket"
             value={filterText}
             onInput={(e) => setFilterText((e.target as HTMLInputElement).value)}
           />

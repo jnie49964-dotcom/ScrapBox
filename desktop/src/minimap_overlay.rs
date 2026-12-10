@@ -7,15 +7,20 @@
 //! - 1.5s 高频位置通道 + 端侧 30FPS 平滑插值，静止自动休眠降频，CPU < 0.3%、内存 ~10MB
 
 use crate::local_engine::resolve_default_data_dir;
-use crate::rustplus::{grid_ref, CachedRustMap, RustPlusManager};
+#[cfg(windows)]
+use crate::rustplus::{grid_ref, CachedRustMap};
+use crate::rustplus::RustPlusManager;
 use crate::MutexExt;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn default_true() -> bool {
     true
@@ -361,6 +366,7 @@ impl MinimapManager {
 }
 
 /// 将 Rust+ 地图资源点内部 token 严格对齐 Rust 官方简体中文地标名
+#[cfg(any(windows, test))]
 pub fn translate_monument_token(token: &str) -> Option<&'static str> {
     let low = token.trim().to_ascii_lowercase();
     if low.is_empty() || low.contains("train_tunnel") || low.contains("dungeon") {
@@ -475,6 +481,7 @@ pub fn translate_monument_token(token: &str) -> Option<&'static str> {
 }
 
 /// 将世界坐标 `(wx, wy)` 换算到 Rust+ `AppMap` 位图像素坐标 `(px, py)`
+#[cfg(any(windows, test))]
 pub fn world_to_map_px(
     wx: f32,
     wy: f32,

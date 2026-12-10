@@ -2,7 +2,7 @@
 ; 仅打包单个自包含 ScrapBox.exe，升级或卸载均保留 %LOCALAPPDATA%\ScrapBox 下的模型与账号数据
 
 #define MyAppName "ScrapBox"
-#define MyAppVersion "0.5.3"
+#define MyAppVersion "0.5.4"
 #define MyAppPublisher "ScrapBox"
 #ifndef MyAppURL
   #define MyAppURL "https://api.scrapbox.example.com"

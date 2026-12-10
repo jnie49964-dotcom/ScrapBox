@@ -23,6 +23,19 @@ pub const DEFAULT_GATEWAY_URL: &str = match option_env!("SCRAPBOX_DEFAULT_GATEWA
     Some(v) if !v.is_empty() => v,
     _ => "https://api.scrapbox.example.com",
 };
+
+fn is_placeholder_gateway_url(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Ok(parsed) = url::Url::parse(&trimmed) {
+        if let Some(host) = parsed.host_str() {
+            return host == "api.scrapbox.example.com" || host.ends_with(".example.com");
+        }
+    }
+    trimmed.contains("api.scrapbox.example.com") || trimmed.contains(".example.com")
+}
 pub const DEFAULT_MODEL_FILENAME: &str = "scrapbox-mt-v6-half-28l-1_59g-iq4_xs.gguf";
 pub const DEFAULT_PORT: u16 = 18080;
 
@@ -1265,6 +1278,7 @@ fn query_process_rss_mb(_pid: u32) -> u64 {
 }
 
 /// 持有 Windows Job Object 句柄：宿主退出或句柄释放时系统自动终止关联的 llama-server.exe
+#[cfg_attr(not(windows), allow(dead_code))]
 struct JobHandle(*mut core::ffi::c_void);
 
 unsafe impl Send for JobHandle {}
@@ -2603,6 +2617,9 @@ impl LocalEngineManager {
         };
 
         let result: Result<(), String> = async {
+            if is_placeholder_gateway_url(&base) {
+                return Err("尚未配置云端节点，请先在「模型 → 云端升级」填写服务地址".to_string());
+            }
             let mf_res = tokio::select! {
                 r = self.http.get(format!("{base}/v1/models/manifest")).send() => r.map_err(|e| format!("获取模型清单失败: {e}"))?,
                 _ = self.cancel_notify.notified() => return Err("cancelled".to_string()),
@@ -3406,7 +3423,11 @@ impl LocalEngineManager {
             // 优先探测网关 manifest 中的自托管 engines 资产，命中即可完全免 GitHub 下载
             let mut chosen_asset: Option<(String, String, String, u64)> = None;
             let manifest_url = format!("{gw_base}/v1/models/manifest");
-            if let Ok(m_res) = self.http.get(&manifest_url).timeout(Duration::from_secs(5)).send().await {
+            if let Some(m_res) = if is_placeholder_gateway_url(&gw_base) {
+                None
+            } else {
+                self.http.get(&manifest_url).timeout(Duration::from_secs(5)).send().await.ok()
+            } {
                 if m_res.status().is_success() {
                     if let Ok(m_json) = m_res.json::<serde_json::Value>().await {
                         if let Some(arr) = m_json.get("engines").and_then(|v| v.as_array()) {

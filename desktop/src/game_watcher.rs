@@ -110,6 +110,7 @@ pub fn is_rust_running() -> bool {
 }
 
 /// 从 Steam libraryfolders.vdf 提取所有库目录路径
+#[cfg(any(windows, test))]
 pub fn parse_steam_library_paths(vdf: &str) -> Vec<PathBuf> {
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
     let re = PATH_RE.get_or_init(|| Regex::new(r#"(?i)"path"\s+"([^"]+)""#).unwrap());

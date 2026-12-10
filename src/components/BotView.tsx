@@ -103,10 +103,10 @@ function describeBotTranslateEngine(
   if (settings.tier === 'local') {
     return {
       tagCls: localOn ? 'tag-ok' : 'tag-warn',
-      tagText: '独立本地（100% 离线）',
+      tagText: '本机 · 离线',
       hint: localOn
-        ? '本机模型运行中，收到非目标语言消息自动将译文发回游戏'
-        : '当前为独立本地模式，请先在左下角开启「本机翻译模型」',
+        ? '自动翻译外语消息并发回游戏'
+        : '请先开启本机模型',
     };
   }
   if (settings.tier === 'custom') {
@@ -117,33 +117,33 @@ function describeBotTranslateEngine(
       return {
         tagCls: 'tag-warn',
         tagText: `自定义 API · ${modelName}`,
-        hint: '尚未配置自定义 API Key，请前往翻译页「自定义 API 配置」填写并保存',
+        hint: '请先在「翻译」页填写 API Key',
       };
     }
     return {
       tagCls: 'tag-ok',
       tagText: `自定义 API · ${modelName}`,
       hint: smart
-        ? '本机优先 + 难句自填 API 精译，收到非目标语言消息自动将译文发回游戏'
-        : '全程直连自定义 API，收到非目标语言消息自动将译文发回游戏',
+        ? '本机优先，难句交由自定义 API'
+        : '始终使用自定义 API',
     };
   }
   const cloudOn = settings.translatePrefs.cloudEnabled;
   const isAlwaysDs = settings.dsPolicy === 'always';
-  const policyText = isAlwaysDs ? '全程 DS' : '智能路由';
+  const policyText = isAlwaysDs ? '始终' : '智能';
   const ready = isAlwaysDs ? cloudOn : localOn || cloudOn;
   return {
     tagCls: ready ? 'tag-ok' : 'tag-warn',
-    tagText: `DS API 优化（${policyText}）`,
+    tagText: `DeepSeek · ${policyText}`,
     hint: isAlwaysDs
       ? cloudOn
-        ? '全程使用官方 DeepSeek API 自动翻译游戏内消息并回发'
-        : 'DS API 翻译已关闭，请在翻译页重新开启'
+        ? '使用 DeepSeek 翻译并发回游戏'
+        : 'DeepSeek 已关闭，请在「翻译」页开启'
       : localOn
-        ? '本机模型毫秒响应，难句自动交由官方 DeepSeek API 精译'
+        ? '本机优先，难句交由 DeepSeek'
         : cloudOn
-          ? '本机模型未开启，当前将由官方 DeepSeek API 承接自动翻译'
-          : '本机模型与 DS API 均未启用，请至少开启其中一项',
+          ? '本机模型未开启，使用 DeepSeek'
+          : '请开启本机模型或 DeepSeek',
   };
 }
 
@@ -162,6 +162,7 @@ export function BotView({
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
   const [customSend, setCustomSend] = useState('');
+  const [editingAliases, setEditingAliases] = useState(false);
   const saveTimer = useRef<number | null>(null);
   const saveSeqRef = useRef(0);
   const focusedFieldRef = useRef<string | null>(null);
@@ -308,7 +309,7 @@ export function BotView({
       <div class="page page-scroll">
         <div class="empty">
           <span class="spinner" />
-          <span>正在加载播报与指令引擎…</span>
+          <span>正在加载…</span>
         </div>
       </div>
     );
@@ -377,12 +378,12 @@ export function BotView({
             <Icon name="radio" size={16} />
             {t('bot.channelCardTitle')}
           </h3>
-          <span class="tag">{saving ? '正在保存…' : '修改自动保存'}</span>
+          <span class="tag">{saving ? '正在保存…' : '自动保存'}</span>
         </header>
 
         <div class="bot-top-grid">
           <div class="pref-block">
-            <span class="pref-label">默认播报与回复频道</span>
+            <span class="pref-label">默认频道</span>
             <Segmented
               size="sm"
               label="机器人默认频道"
@@ -390,17 +391,10 @@ export function BotView({
               onChange={(channel: SendChannel) => patchRoot({ channel }, true)}
               options={CHANNEL_OPTS}
             />
-            <small class="muted">
-              {config.channel === 'team'
-                ? '所有提示与指令回复发往【队伍频道】'
-                : config.channel === 'clan'
-                  ? `所有提示与指令回复发往【战队频道】${rustplus.clanName ? ` (${rustplus.clanName})` : ''}`
-                  : '指令从哪个频道发来就回复哪个频道；自动播报默认发往队伍'}
-            </small>
           </div>
 
           <div class="pref-block">
-            <span class="pref-label">播报语言（全指令与自动提醒生效）</span>
+            <span class="pref-label">播报语言</span>
             <Segmented
               size="sm"
               label="播报输出语言"
@@ -408,279 +402,130 @@ export function BotView({
               onChange={(broadcastLang: BroadcastLang) => patchRoot({ broadcastLang }, true)}
               options={BROADCAST_LANG_OPTS}
             />
-            <small class="muted">
-              {config.broadcastLang === 'zh+en'
-                ? '全部指令回复、阵亡坐标与事件播报均自动附带【中文 + 英文】双语'
-                : config.broadcastLang === 'en'
-                  ? '全部指令回复与自动提醒以纯英文发送，适合国际队/外服战队'
-                  : '全部指令回复与自动提醒以简体中文发送'}
-            </small>
-          </div>
-
-          <div class="pref-block">
-            <span class="pref-label">
-              指令触发前缀
-              <small>例如 {p}{config.commands.serverAlias}</small>
-            </span>
-            <div class="bot-chip-input">
-              <div class="bot-mini-chips">
-                {CMD_PREFIXES.map((cp) => (
-                  <button
-                    key={cp}
-                    type="button"
-                    class={`chip ${config.commandPrefix === cp ? 'is-selected' : ''}`}
-                    onClick={() => patchRoot({ commandPrefix: cp }, true)}
-                  >
-                    <code>{cp}</code>
-                  </button>
-                ))}
-              </div>
-              <input
-                type="text"
-                class="input input-sm bot-prefix-input"
-                maxLength={4}
-                value={config.commandPrefix}
-                placeholder="自定义"
-                onFocus={() => handleFieldFocus('commandPrefix')}
-                onBlur={handleFieldBlur}
-                onInput={(e) => patchRoot({ commandPrefix: (e.target as HTMLInputElement).value })}
-              />
-            </div>
-          </div>
-
-          <div class="pref-block">
-            <span class="pref-label">
-              播报消息前缀
-              <small>预览：{previewLine}</small>
-            </span>
-            <div class="bot-chip-input">
-              <div class="bot-mini-chips">
-                {MSG_PREFIX_PRESETS.map((mp) => (
-                  <button
-                    key={mp.label}
-                    type="button"
-                    class={`chip ${config.messagePrefix === mp.value ? 'is-selected' : ''}`}
-                    onClick={() => patchRoot({ messagePrefix: mp.value }, true)}
-                  >
-                    {mp.label}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="text"
-                class="input input-sm bot-prefix-input"
-                maxLength={16}
-                value={config.messagePrefix}
-                placeholder="自定义前缀"
-                onFocus={() => handleFieldFocus('messagePrefix')}
-                onBlur={handleFieldBlur}
-                onInput={(e) => patchRoot({ messagePrefix: (e.target as HTMLInputElement).value })}
-              />
-            </div>
           </div>
         </div>
 
-        <div class="bot-quick-send">
-          <div class="bot-quick-btns">
-            <span class="muted">一键发到{CHANNEL_LABEL[config.channel]}：</span>
-            <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('server')}>
-              发服况/时间
-            </button>
-            <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('time')}>
-              发昼夜倒计时
-            </button>
-            <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('team')}>
-              发队友动态
-            </button>
-            <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('afk')}>
-              发在线/挂机统计
-            </button>
+        <details class="apple-disclosure">
+          <summary>
+            <Icon name="chevron" size={14} />
+            <span>前缀与测试</span>
+            <span class="apple-disclosure-meta">
+              前缀 {p} · {previewLine}
+            </span>
+          </summary>
+          <div class="apple-disclosure-body">
+            <div class="bot-top-grid">
+              <div class="pref-block">
+                <span class="pref-label">
+                  指令触发前缀
+                  <small>例如 {p}{config.commands.serverAlias}</small>
+                </span>
+                <div class="bot-chip-input">
+                  <div class="bot-mini-chips">
+                    {CMD_PREFIXES.map((cp) => (
+                      <button
+                        key={cp}
+                        type="button"
+                        class={`chip ${config.commandPrefix === cp ? 'is-selected' : ''}`}
+                        onClick={() => patchRoot({ commandPrefix: cp }, true)}
+                      >
+                        <code>{cp}</code>
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    class="input input-sm bot-prefix-input"
+                    maxLength={4}
+                    value={config.commandPrefix}
+                    placeholder="自定义"
+                    onFocus={() => handleFieldFocus('commandPrefix')}
+                    onBlur={handleFieldBlur}
+                    onInput={(e) => patchRoot({ commandPrefix: (e.target as HTMLInputElement).value })}
+                  />
+                </div>
+              </div>
+
+              <div class="pref-block">
+                <span class="pref-label">
+                  播报消息前缀
+                  <small>预览：{previewLine}</small>
+                </span>
+                <div class="bot-chip-input">
+                  <div class="bot-mini-chips">
+                    {MSG_PREFIX_PRESETS.map((mp) => (
+                      <button
+                        key={mp.label}
+                        type="button"
+                        class={`chip ${config.messagePrefix === mp.value ? 'is-selected' : ''}`}
+                        onClick={() => patchRoot({ messagePrefix: mp.value }, true)}
+                      >
+                        {mp.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    class="input input-sm bot-prefix-input"
+                    maxLength={16}
+                    value={config.messagePrefix}
+                    placeholder="自定义前缀"
+                    onFocus={() => handleFieldFocus('messagePrefix')}
+                    onBlur={handleFieldBlur}
+                    onInput={(e) => patchRoot({ messagePrefix: (e.target as HTMLInputElement).value })}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div class="bot-quick-send">
+              <div class="bot-quick-btns">
+                <span class="muted">一键发到{CHANNEL_LABEL[config.channel]}：</span>
+                <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('server')}>
+                  发服况/时间
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('time')}>
+                  发昼夜倒计时
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('team')}>
+                  发队友动态
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('afk')}>
+                  发在线/挂机统计
+                </button>
+              </div>
+              <form
+                class="bot-custom-send"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runTestSend('custom', customSend);
+                }}
+              >
+                <input
+                  type="text"
+                  class="input input-sm"
+                  maxLength={120}
+                  value={customSend}
+                  placeholder={`发送到${CHANNEL_LABEL[config.channel]}频道`}
+                  onInput={(e) => setCustomSend((e.target as HTMLInputElement).value)}
+                />
+                <button
+                  type="submit"
+                  class="btn btn-primary btn-sm"
+                  disabled={!rustplus.connected || testBusy || !customSend.trim()}
+                >
+                  发送
+                </button>
+              </form>
+            </div>
           </div>
-          <form
-            class="bot-custom-send"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void runTestSend('custom', customSend);
-            }}
-          >
-            <input
-              type="text"
-              class="input input-sm"
-              maxLength={120}
-              value={customSend}
-              placeholder={`手动发一句提示到${CHANNEL_LABEL[config.channel]}频道…`}
-              onInput={(e) => setCustomSend((e.target as HTMLInputElement).value)}
-            />
-            <button
-              type="submit"
-              class="btn btn-primary btn-sm"
-              disabled={!rustplus.connected || testBusy || !customSend.trim()}
-            >
-              发送
-            </button>
-          </form>
-        </div>
+        </details>
       </section>
 
       <div class="grid-2 bot-grid">
-        {/* 左栏：游戏内指令 & 聊天自动翻译 */}
+        {/* 左栏：游戏内自动翻译（置顶醒目） + 精简指令列表 */}
         <section class="card bot-card bot-stagger" style="--stagger-i:1">
-          <header class="card-head">
-            <h3 class="head-with-icon">
-              <Icon name="terminal" size={16} />
-              {t('bot.cmdCardTitle')}
-            </h3>
-            <span class="tag tag-ok">全角「！」也支持</span>
-          </header>
-          <p class="muted">在游戏内队伍/战队频道发送对应指令，ScrapBox 会立即自动回复。</p>
-
-          <div class="bot-cmd-list">
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>服务器与时间</b>
-                <small>回复服名、在线人数/排队、时间与天黑/天亮剩余分钟</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.serverAlias}
-                  onFocus={() => handleFieldFocus('serverAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ serverAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.serverEnabled}
-                  onChange={(e) => patchCommands({ serverEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>昼夜时间</b>
-                <small>查询当前时刻、日出日落时间点与换天剩余分钟</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.timeAlias}
-                  onFocus={() => handleFieldFocus('timeAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ timeAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.timeEnabled}
-                  onChange={(e) => patchCommands({ timeEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>队友在线 / 死亡 / 挂机</b>
-                <small>一键总览在线人数、阵亡精确格子与队友位置网格</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.teamAlias}
-                  onFocus={() => handleFieldFocus('teamAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ teamAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.teamEnabled}
-                  onChange={(e) => patchCommands({ teamEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>在线玩家与挂机统计</b>
-                <small>回复战队/队伍当前在线人数、挂机人数与挂机成员名单（支持 <code>{p}gj</code> / <code>{p}afk</code>）</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.afkAlias}
-                  onFocus={() => handleFieldFocus('afkAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ afkAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.afkEnabled}
-                  onChange={(e) => patchCommands({ afkEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>游戏内快速翻译</b>
-                <small>发送 <code>{p}{config.commands.translateAlias} en 需要火箭</code> 直接译并回复</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.translateAlias}
-                  onFocus={() => handleFieldFocus('translateAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ translateAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.translateEnabled}
-                  onChange={(e) => patchCommands({ translateEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-
-            <div class="bot-cmd-row">
-              <div class="bot-cmd-meta">
-                <b>指令帮助列表</b>
-                <small>回复当前已开启的全部指令格式</small>
-              </div>
-              <div class="bot-cmd-ctrl">
-                <span class="bot-prefix-tag">{p}</span>
-                <input
-                  type="text"
-                  class="input input-sm bot-alias-input"
-                  value={config.commands.helpAlias}
-                  onFocus={() => handleFieldFocus('helpAlias')}
-                  onBlur={handleFieldBlur}
-                  onInput={(e) => patchCommands({ helpAlias: (e.target as HTMLInputElement).value })}
-                />
-                <input
-                  type="checkbox"
-                  class="switch"
-                  checked={config.commands.helpEnabled}
-                  onChange={(e) => patchCommands({ helpEnabled: (e.target as HTMLInputElement).checked }, true)}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="bot-subbox">
+          <div class="bot-subbox" style="margin-top:0;margin-bottom:14px">
             <label class="toggle-row">
               <div>
                 <span class="bot-tr-title-row">
@@ -710,36 +555,38 @@ export function BotView({
                     onChange={(e) => patchChatTr({ bidirectional: (e.target as HTMLInputElement).checked })}
                   />
                 </label>
-                <label class="pref-block">
-                  <span class="pref-label">监听源语种</span>
-                  <select
-                    class="input input-sm"
-                    disabled={config.chatTranslate.bidirectional ?? true}
-                    value={config.chatTranslate.sourceLang}
-                    onChange={(e) => patchChatTr({ sourceLang: (e.target as HTMLSelectElement).value as SourceLang })}
-                  >
-                    {SOURCE_LANGS.map((l) => (
-                      <option key={l} value={l}>
-                        {SOURCE_LANG_LABEL[l]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label class="pref-block">
-                  <span class="pref-label">自动翻译为</span>
-                  <select
-                    class="input input-sm"
-                    disabled={config.chatTranslate.bidirectional ?? true}
-                    value={config.chatTranslate.targetLang}
-                    onChange={(e) => patchChatTr({ targetLang: (e.target as HTMLSelectElement).value as TargetLang })}
-                  >
-                    {TARGET_LANGS.map((l) => (
-                      <option key={l} value={l}>
-                        {LANG_LABEL[l]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {!(config.chatTranslate.bidirectional ?? true) && (
+                  <>
+                    <label class="pref-block">
+                      <span class="pref-label">监听源语种</span>
+                      <select
+                        class="input input-sm"
+                        value={config.chatTranslate.sourceLang}
+                        onChange={(e) => patchChatTr({ sourceLang: (e.target as HTMLSelectElement).value as SourceLang })}
+                      >
+                        {SOURCE_LANGS.map((l) => (
+                          <option key={l} value={l}>
+                            {SOURCE_LANG_LABEL[l]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label class="pref-block">
+                      <span class="pref-label">自动翻译为</span>
+                      <select
+                        class="input input-sm"
+                        value={config.chatTranslate.targetLang}
+                        onChange={(e) => patchChatTr({ targetLang: (e.target as HTMLSelectElement).value as TargetLang })}
+                      >
+                        {TARGET_LANGS.map((l) => (
+                          <option key={l} value={l}>
+                            {LANG_LABEL[l]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
                 <label class="pref-block">
                   <span class="pref-label">{t('bot.replyChannelLabel')}</span>
                   <select
@@ -756,8 +603,11 @@ export function BotView({
                     ))}
                   </select>
                 </label>
-                <label class="pref-block">
-                  <span class="pref-label">忽略自己发言</span>
+                <label class="toggle-row bot-autotr-bi">
+                  <div>
+                    <span>忽略自己发言</span>
+                    <small>自测时请关闭</small>
+                  </div>
                   <input
                     type="checkbox"
                     class="switch"
@@ -768,6 +618,192 @@ export function BotView({
               </div>
             )}
           </div>
+
+          <header class="card-head">
+            <h3 class="head-with-icon">
+              <Icon name="terminal" size={16} />
+              {t('bot.cmdCardTitle')}
+            </h3>
+            <button type="button" class="link-btn" onClick={() => setEditingAliases((v) => !v)}>
+              {editingAliases ? '完成' : '自定义指令名'}
+            </button>
+          </header>
+
+          <div class="bot-cmd-list">
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>服况与时间</b>
+              </div>
+              <div class="bot-cmd-ctrl">
+                {editingAliases ? (
+                  <>
+                    <span class="bot-prefix-tag">{p}</span>
+                    <input
+                      type="text"
+                      class="input input-sm bot-alias-input"
+                      value={config.commands.serverAlias}
+                      onFocus={() => handleFieldFocus('serverAlias')}
+                      onBlur={handleFieldBlur}
+                      onInput={(e) => patchCommands({ serverAlias: (e.target as HTMLInputElement).value })}
+                    />
+                  </>
+                ) : (
+                  <code class="bot-cmd-alias-badge">{p}{config.commands.serverAlias}</code>
+                )}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.serverEnabled}
+                  onChange={(e) => patchCommands({ serverEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>昼夜倒计时</b>
+              </div>
+              <div class="bot-cmd-ctrl">
+                {editingAliases ? (
+                  <>
+                    <span class="bot-prefix-tag">{p}</span>
+                    <input
+                      type="text"
+                      class="input input-sm bot-alias-input"
+                      value={config.commands.timeAlias}
+                      onFocus={() => handleFieldFocus('timeAlias')}
+                      onBlur={handleFieldBlur}
+                      onInput={(e) => patchCommands({ timeAlias: (e.target as HTMLInputElement).value })}
+                    />
+                  </>
+                ) : (
+                  <code class="bot-cmd-alias-badge">{p}{config.commands.timeAlias}</code>
+                )}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.timeEnabled}
+                  onChange={(e) => patchCommands({ timeEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>队友状态</b>
+              </div>
+              <div class="bot-cmd-ctrl">
+                {editingAliases ? (
+                  <>
+                    <span class="bot-prefix-tag">{p}</span>
+                    <input
+                      type="text"
+                      class="input input-sm bot-alias-input"
+                      value={config.commands.teamAlias}
+                      onFocus={() => handleFieldFocus('teamAlias')}
+                      onBlur={handleFieldBlur}
+                      onInput={(e) => patchCommands({ teamAlias: (e.target as HTMLInputElement).value })}
+                    />
+                  </>
+                ) : (
+                  <code class="bot-cmd-alias-badge">{p}{config.commands.teamAlias}</code>
+                )}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.teamEnabled}
+                  onChange={(e) => patchCommands({ teamEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>挂机统计</b>
+              </div>
+              <div class="bot-cmd-ctrl">
+                {editingAliases ? (
+                  <>
+                    <span class="bot-prefix-tag">{p}</span>
+                    <input
+                      type="text"
+                      class="input input-sm bot-alias-input"
+                      value={config.commands.afkAlias}
+                      onFocus={() => handleFieldFocus('afkAlias')}
+                      onBlur={handleFieldBlur}
+                      onInput={(e) => patchCommands({ afkAlias: (e.target as HTMLInputElement).value })}
+                    />
+                  </>
+                ) : (
+                  <code class="bot-cmd-alias-badge">{p}{config.commands.afkAlias}</code>
+                )}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.afkEnabled}
+                  onChange={(e) => patchCommands({ afkEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>快速翻译</b>
+              </div>
+              <div class="bot-cmd-ctrl">
+                {editingAliases ? (
+                  <>
+                    <span class="bot-prefix-tag">{p}</span>
+                    <input
+                      type="text"
+                      class="input input-sm bot-alias-input"
+                      value={config.commands.translateAlias}
+                      onFocus={() => handleFieldFocus('translateAlias')}
+                      onBlur={handleFieldBlur}
+                      onInput={(e) => patchCommands({ translateAlias: (e.target as HTMLInputElement).value })}
+                    />
+                  </>
+                ) : (
+                  <code class="bot-cmd-alias-badge">{p}{config.commands.translateAlias}</code>
+                )}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.translateEnabled}
+                  onChange={(e) => patchCommands({ translateEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>指令帮助</b>
+              </div>
+              <div class="bot-cmd-ctrl">
+                {editingAliases ? (
+                  <>
+                    <span class="bot-prefix-tag">{p}</span>
+                    <input
+                      type="text"
+                      class="input input-sm bot-alias-input"
+                      value={config.commands.helpAlias}
+                      onFocus={() => handleFieldFocus('helpAlias')}
+                      onBlur={handleFieldBlur}
+                      onInput={(e) => patchCommands({ helpAlias: (e.target as HTMLInputElement).value })}
+                    />
+                  </>
+                ) : (
+                  <code class="bot-cmd-alias-badge">{p}{config.commands.helpAlias}</code>
+                )}
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.helpEnabled}
+                  onChange={(e) => patchCommands({ helpEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+          </div>
         </section>
 
         {/* 右栏：队友动态自动播报 */}
@@ -777,17 +813,14 @@ export function BotView({
               <Icon name="bell" size={16} />
               {t('bot.alertsTitle')}
             </h3>
-            <span class="tag">8秒同步 · 60秒防刷屏</span>
+            <span class="tag">每 8 秒同步</span>
           </header>
-          <p class="muted">首次连接自动建立小队基线避免刷屏，只对上线、阵亡与挂机状态变化实时播报。</p>
 
           <div class="bot-alert-group">
-            <span class="pref-label">队友状态提醒</span>
             <div class="toggle-list">
               <label class="toggle-row">
                 <div>
-                  <span>队友上线提醒</span>
-                  <small>队友登录进服时播报坐标</small>
+                  <span>上线提醒</span>
                 </div>
                 <input
                   type="checkbox"
@@ -798,8 +831,7 @@ export function BotView({
               </label>
               <label class="toggle-row">
                 <div>
-                  <span>队友下线提醒</span>
-                  <small>队友离线退出时发送通知</small>
+                  <span>下线提醒</span>
                 </div>
                 <input
                   type="checkbox"
@@ -810,8 +842,7 @@ export function BotView({
               </label>
               <label class="toggle-row">
                 <div>
-                  <span>队友阵亡提醒</span>
-                  <small>立即播报阵亡格子、格内九宫方位（左上/中心等）与坐标</small>
+                  <span>阵亡报点</span>
                 </div>
                 <input
                   type="checkbox"
@@ -822,8 +853,7 @@ export function BotView({
               </label>
               <label class="toggle-row">
                 <div>
-                  <span>队友挂机 AFK 检测</span>
-                  <small>在线且存活但连续 {config.alerts.teamAfkMinutes} 分钟未移动</small>
+                  <span>挂机检测</span>
                 </div>
                 <div class="bot-afk-ctrl">
                   <input
@@ -850,8 +880,7 @@ export function BotView({
               </label>
               <label class="toggle-row">
                 <div>
-                  <span>挂机结束恢复活动</span>
-                  <small>队友恢复移动时补发一条提醒</small>
+                  <span>挂机恢复</span>
                 </div>
                 <input
                   type="checkbox"
@@ -894,9 +923,8 @@ export function BotView({
           </ul>
         ) : (
           <div class="bot-log-empty">
-            <p>
-              <b>使用说明：</b> 底部「开启」代表启动本机 AI 翻译推理引擎待命；当您在<strong>已连接 Rust+ 的游戏内聊天栏</strong>发送如{' '}
-              <code>{p}{config.commands.serverAlias}</code>、<code>{p}{config.commands.afkAlias}</code>、<code>{p}{config.commands.teamAlias}</code>、<code>{p}{config.commands.translateAlias}</code>，或有队友动态变化 / 点击上方「立即发服况」时，ScrapBox 会往游戏发送并在这里记录每一步动态。
+            <p class="muted" style="text-align:center;margin:0">
+              暂无记录
             </p>
           </div>
         )}

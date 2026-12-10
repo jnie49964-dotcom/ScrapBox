@@ -561,10 +561,39 @@ type PendingRpcMap = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<AppResponse, 
 
 struct WsSession {
     id: u64,
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<WsMessage>,
     stop_notify: Arc<Notify>,
     closed_by_user: Arc<AtomicBool>,
     pending: PendingRpcMap,
+}
+
+const STICKY_GATEWAY_TTL_MS: u64 = 15 * 60 * 1000;
+const SHORT_SESSION_THRESHOLD_MS: u64 = 90 * 1000;
+const SHORT_DISCONNECT_WINDOW_MS: u64 = 5 * 60 * 1000;
+const MULTI_CLIENT_KICK_HINT: &str =
+    "与游戏服务器的 Rust+ 连接反复断开（可能与手机官方 Rust+ App 或其他客户端同时在线互踢有关，请关闭其他端后重试）";
+
+/// 判断 auto 模式下是否处于直连抖动后的粘滞网关冷却期
+pub fn should_prefer_gateway_sticky(
+    relay_mode: &str,
+    supports_gateway: bool,
+    prefer_until_ms: u64,
+    now_ms: u64,
+) -> bool {
+    supports_gateway && relay_mode == "auto" && prefer_until_ms > now_ms
+}
+
+/// 根据短时断线连击情况识别「多端互踢」并返回面向用户的清晰提示
+pub fn classify_disconnect_hint(
+    short_streak: u32,
+    via_gateway: bool,
+    got_close_frame: bool,
+) -> Option<&'static str> {
+    if short_streak >= 3 || (via_gateway && got_close_frame && short_streak >= 2) {
+        Some(MULTI_CLIENT_KICK_HINT)
+    } else {
+        None
+    }
 }
 
 /// 缓存的 Rust+ 官方高清地形图与地标信息（按服务器与种子落盘缓存，进服仅拉一次）
@@ -586,6 +615,7 @@ pub struct CachedRustMap {
     pub jpg_image: Vec<u8>,
     pub monuments: Vec<RustMapMonument>,
     pub background: Option<String>,
+    #[allow(dead_code)]
     pub fetched_at_ms: u64,
 }
 
@@ -622,6 +652,11 @@ pub struct RustPlusManager {
     user_disconnected: Arc<AtomicBool>,
     reconnect_gen: Arc<AtomicU64>,
     consecutive_refresh_failures: Arc<AtomicU32>,
+    direct_short_drops: Arc<AtomicU32>,
+    prefer_gateway_until_ms: Arc<AtomicU64>,
+    short_disconnect_streak: Arc<AtomicU32>,
+    last_disconnect_at_ms: Arc<AtomicU64>,
+    refresh_cycle: Arc<AtomicU32>,
 }
 
 impl RustPlusManager {
@@ -666,6 +701,11 @@ impl RustPlusManager {
             user_disconnected: Arc::new(AtomicBool::new(false)),
             reconnect_gen: Arc::new(AtomicU64::new(0)),
             consecutive_refresh_failures: Arc::new(AtomicU32::new(0)),
+            direct_short_drops: Arc::new(AtomicU32::new(0)),
+            prefer_gateway_until_ms: Arc::new(AtomicU64::new(0)),
+            short_disconnect_streak: Arc::new(AtomicU32::new(0)),
+            last_disconnect_at_ms: Arc::new(AtomicU64::new(0)),
+            refresh_cycle: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -680,6 +720,7 @@ impl RustPlusManager {
     }
 
     /// 获取当前已配对用户的 SteamID64
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn get_self_steam_id(&self) -> String {
         self.vault.lock_unpoison().steam_id.clone()
     }
@@ -690,6 +731,7 @@ impl RustPlusManager {
     }
 
     /// 获取最新地图标记列表（含精确浮点坐标，供悬浮小地图实时渲染）
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn get_live_markers(&self) -> Vec<AppMarker> {
         self.live_markers.lock_unpoison().clone()
     }
@@ -1656,7 +1698,7 @@ impl RustPlusManager {
         let (resp_tx, resp_rx) = oneshot::channel();
         pending.lock_unpoison().insert(seq, resp_tx);
 
-        if tx.send(encoded).is_err() {
+        if tx.send(WsMessage::Binary(encoded.into())).is_err() {
             pending.lock_unpoison().remove(&seq);
             return Err("Rust+ 未连接".to_string());
         }
@@ -1689,43 +1731,55 @@ impl RustPlusManager {
             return self.get_state();
         }
 
+        let cycle = self.refresh_cycle.fetch_add(1, Ordering::Relaxed);
+        let should_poll_clan = cycle == 0 || cycle % 2 == 0;
+
         let r_info = self.send_rpc(
             AppRequest {
                 get_info: Some(AppEmpty {}),
                 ..Default::default()
             },
-            8000,
+            10_000,
         );
         let r_time = self.send_rpc(
             AppRequest {
                 get_time: Some(AppEmpty {}),
                 ..Default::default()
             },
-            8000,
+            10_000,
         );
         let r_team = self.send_rpc(
             AppRequest {
                 get_team_info: Some(AppEmpty {}),
                 ..Default::default()
             },
-            8000,
+            10_000,
         );
         let r_markers = self.send_rpc(
             AppRequest {
                 get_map_markers: Some(AppEmpty {}),
                 ..Default::default()
             },
-            8000,
+            10_000,
         );
-        let r_clan = self.send_rpc(
-            AppRequest {
-                get_clan_info: Some(AppEmpty {}),
-                ..Default::default()
-            },
-            8000,
-        );
+        let r_clan = async {
+            if should_poll_clan {
+                Some(
+                    self.send_rpc(
+                        AppRequest {
+                            get_clan_info: Some(AppEmpty {}),
+                            ..Default::default()
+                        },
+                        10_000,
+                    )
+                    .await,
+                )
+            } else {
+                None
+            }
+        };
 
-        let (info_res, time_res, team_res, marker_res, clan_res) =
+        let (info_res, time_res, team_res, marker_res, clan_res_opt) =
             tokio::join!(r_info, r_time, r_team, r_markers, r_clan);
 
         let any_core_ok =
@@ -1799,7 +1853,7 @@ impl RustPlusManager {
                     st.active_events = events;
                 }
             }
-            if let Ok(resp) = clan_res {
+            if let Some(Ok(resp)) = clan_res_opt {
                 if let Some(ci) = resp.clan_info.and_then(|c| c.clan_info) {
                     missing_clan_ids = self.apply_clan_info(&mut st, &ci);
                 } else {
@@ -1829,7 +1883,7 @@ impl RustPlusManager {
                 .consecutive_refresh_failures
                 .fetch_add(1, Ordering::SeqCst)
                 + 1;
-            if fails >= 3 {
+            if fails >= 4 {
                 self.consecutive_refresh_failures.store(0, Ordering::SeqCst);
                 self.drop_dead_session("Rust+ 心跳同步连续失败，正在自动重连…");
             }
@@ -1886,10 +1940,36 @@ impl RustPlusManager {
             || (conn.mode.as_deref() == Some("direct")
                 && !conn.host.trim().is_empty()
                 && conn.port > 0);
+        let prefer_sticky_gw = should_prefer_gateway_sticky(
+            &conn.relay_mode,
+            supports_gateway,
+            self.prefer_gateway_until_ms.load(Ordering::Relaxed),
+            now_ms(),
+        );
         let mut via_gateway = false;
         let ws_res = if supports_gateway && conn.relay_mode == "gateway" {
             via_gateway = true;
             self.connect_gateway_ws(&conn).await
+        } else if prefer_sticky_gw {
+            // 直连近期抖动断线：冷却期内优先走中转网关，网关不可用时再回退直连
+            match self.connect_gateway_ws(&conn).await {
+                Ok(gw_pair) => {
+                    via_gateway = true;
+                    Ok(gw_pair)
+                }
+                Err(gw_err) => match connect_direct_ws(
+                    &target_url,
+                    conn.subprotocol_header.as_deref(),
+                    Duration::from_secs(8),
+                )
+                .await
+                {
+                    Ok(pair) => Ok(pair),
+                    Err(direct_err) => {
+                        Err(format!("中转网关失败: {gw_err}；直连也失败: {direct_err}"))
+                    }
+                },
+            }
         } else {
             let direct_timeout = if supports_gateway && conn.relay_mode == "auto" {
                 Duration::from_secs(6)
@@ -1906,6 +1986,9 @@ impl RustPlusManager {
                         match self.connect_gateway_ws(&conn).await {
                             Ok(gw_pair) => {
                                 via_gateway = true;
+                                self.prefer_gateway_until_ms
+                                    .store(now_ms() + STICKY_GATEWAY_TTL_MS, Ordering::Relaxed);
+                                self.direct_short_drops.store(0, Ordering::Relaxed);
                                 Ok(gw_pair)
                             }
                             Err(gw_err) => Err(format!("直连失败: {direct_err}；中转网关也失败: {gw_err}")),
@@ -1930,18 +2013,21 @@ impl RustPlusManager {
         };
 
         let (mut sink, mut stream) = ws_stream.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<WsMessage>();
         let stop_notify = Arc::new(Notify::new());
         let closed_by_user = Arc::new(AtomicBool::new(false));
         let pending: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let my_session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
         let session_gen = self.reconnect_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let connected_at_ms = now_ms();
+        let session_relay_mode = conn.relay_mode.clone();
         self.consecutive_refresh_failures.store(0, Ordering::SeqCst);
+        self.refresh_cycle.store(0, Ordering::Relaxed);
 
         {
             *self.session.lock_unpoison() = Some(WsSession {
                 id: my_session_id,
-                tx,
+                tx: tx.clone(),
                 stop_notify: stop_notify.clone(),
                 closed_by_user: closed_by_user.clone(),
                 pending: pending.clone(),
@@ -1952,13 +2038,20 @@ impl RustPlusManager {
             st.via_gateway = via_gateway;
         }
 
-        // 写入协程
+        // 写入与 25s WebSocket Ping 保活协程（防止运营商 NAT/代理静默掐断半开连接）
         let stop_w = stop_notify.clone();
         tokio::spawn(async move {
+            let mut ping_tick = tokio::time::interval(Duration::from_secs(25));
+            ping_tick.tick().await;
             loop {
                 tokio::select! {
-                    Some(bytes) = rx.recv() => {
-                        if sink.send(WsMessage::Binary(bytes.into())).await.is_err() {
+                    Some(msg) = rx.recv() => {
+                        if sink.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ = ping_tick.tick() => {
+                        if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
                             break;
                         }
                     }
@@ -1975,13 +2068,16 @@ impl RustPlusManager {
         let stop_r = stop_notify.clone();
         let pending_r = pending.clone();
         let cbu_r = closed_by_user.clone();
+        let tx_pong = tx.clone();
         tokio::spawn(async move {
             let mut reader_err: Option<String> = None;
+            let mut got_close_frame = false;
             loop {
                 tokio::select! {
                     msg_opt = stream.next() => {
                         match msg_opt {
                             Some(Ok(WsMessage::Binary(data))) => {
+                                mgr_r.consecutive_refresh_failures.store(0, Ordering::Relaxed);
                                 if let Ok(app_msg) = AppMessage::decode(data.as_ref()) {
                                     if let Some(resp) = app_msg.response {
                                         let sender = pending_r.lock_unpoison().remove(&resp.seq);
@@ -2053,7 +2149,18 @@ impl RustPlusManager {
                                     }
                                 }
                             }
-                            Some(Ok(WsMessage::Close(_))) | None => break,
+                            Some(Ok(WsMessage::Ping(payload))) => {
+                                mgr_r.consecutive_refresh_failures.store(0, Ordering::Relaxed);
+                                let _ = tx_pong.send(WsMessage::Pong(payload));
+                            }
+                            Some(Ok(WsMessage::Pong(_))) => {
+                                mgr_r.consecutive_refresh_failures.store(0, Ordering::Relaxed);
+                            }
+                            Some(Ok(WsMessage::Close(_))) => {
+                                got_close_frame = true;
+                                break;
+                            }
+                            None => break,
                             Some(Err(err)) => {
                                 if !cbu_r.load(Ordering::SeqCst) {
                                     reader_err = Some(friendly_ws_error(err));
@@ -2075,6 +2182,41 @@ impl RustPlusManager {
             }
             stop_r.notify_waiters();
 
+            // 统计会话存活时长：直连短时连续断线自动粘滞切网关，反复短断提示多端互踢
+            let now_close = now_ms();
+            let alive_ms = now_close.saturating_sub(connected_at_ms);
+            let mut sticky_hint: Option<&'static str> = None;
+            let mut kick_hint: Option<&'static str> = None;
+            if !cbu_r.load(Ordering::SeqCst) && !mgr_r.user_disconnected.load(Ordering::SeqCst) {
+                let raw_err = reader_err.as_deref().unwrap_or("");
+                let is_auth_err = raw_err.contains("401") || raw_err.contains("403");
+                if alive_ms >= SHORT_SESSION_THRESHOLD_MS {
+                    mgr_r.direct_short_drops.store(0, Ordering::Relaxed);
+                    mgr_r.short_disconnect_streak.store(0, Ordering::Relaxed);
+                } else if !is_auth_err {
+                    if !via_gateway && supports_gateway && session_relay_mode == "auto" {
+                        let drops = mgr_r.direct_short_drops.fetch_add(1, Ordering::SeqCst) + 1;
+                        if drops >= 2 {
+                            mgr_r
+                                .prefer_gateway_until_ms
+                                .store(now_close + STICKY_GATEWAY_TTL_MS, Ordering::Relaxed);
+                            mgr_r.direct_short_drops.store(0, Ordering::SeqCst);
+                            sticky_hint = Some("直连线路短时连续断线，后续重连将自动切换中转线路");
+                        }
+                    }
+                    let prev_drop = mgr_r.last_disconnect_at_ms.swap(now_close, Ordering::SeqCst);
+                    let streak = if prev_drop > 0
+                        && now_close.saturating_sub(prev_drop) <= SHORT_DISCONNECT_WINDOW_MS
+                    {
+                        mgr_r.short_disconnect_streak.fetch_add(1, Ordering::SeqCst) + 1
+                    } else {
+                        mgr_r.short_disconnect_streak.store(1, Ordering::SeqCst);
+                        1
+                    };
+                    kick_hint = classify_disconnect_hint(streak, via_gateway, got_close_frame);
+                }
+            }
+
             // 仅当当前活动会话仍是自己时才清理状态，防止旧连接退出误伤新连接
             let mut disconnected_now = false;
             let mut err_for_check = String::new();
@@ -2086,7 +2228,11 @@ impl RustPlusManager {
                     let mut st = mgr_r.state.lock_unpoison();
                     st.connected = false;
                     st.connecting = false;
-                    if let Some(err_msg) = reader_err {
+                    if let Some(hint) = kick_hint {
+                        st.error = Some(hint.to_string());
+                    } else if let Some(hint) = sticky_hint {
+                        st.error = Some(hint.to_string());
+                    } else if let Some(err_msg) = reader_err {
                         st.error = Some(err_msg);
                     } else if !cbu_r.load(Ordering::SeqCst) && st.error.is_none() {
                         st.error = Some("与游戏服务器的 Rust+ 连接已断开".to_string());
@@ -2158,12 +2304,37 @@ impl RustPlusManager {
         });
         let state_after = self.refresh().await;
 
-        // 45s 心跳 + 8s 周期全量状态同步 + 3s 常规队友状态同步 + 1.5s 小地图高频位置通道
+        // 异步预热队伍/战队聊天通道（确保部分服务器建立连接后立即激活聊天推送广播）
+        {
+            let mgr_chat_init = self.clone();
+            tokio::spawn(async move {
+                let _ = mgr_chat_init
+                    .send_rpc(
+                        AppRequest {
+                            get_team_chat: Some(AppEmpty {}),
+                            ..Default::default()
+                        },
+                        5000,
+                    )
+                    .await;
+                let _ = mgr_chat_init
+                    .send_rpc(
+                        AppRequest {
+                            get_clan_chat: Some(AppEmpty {}),
+                            ..Default::default()
+                        },
+                        5000,
+                    )
+                    .await;
+            });
+        }
+
+        // 45s 业务心跳 + 12s 周期全量状态同步 + 3s 常规队友状态同步 + 1.5s 小地图高频位置通道
         let mgr_hb = self.clone();
         let stop_hb = stop_notify.clone();
         tokio::spawn(async move {
             let mut hb_tick = tokio::time::interval(Duration::from_secs(45));
-            let mut sync_tick = tokio::time::interval(Duration::from_secs(8));
+            let mut sync_tick = tokio::time::interval(Duration::from_secs(12));
             let mut team_tick = tokio::time::interval(Duration::from_secs(3));
             let mut fast_tick = tokio::time::interval(Duration::from_millis(1500));
             hb_tick.tick().await;
@@ -2226,6 +2397,8 @@ impl RustPlusManager {
         let _guard = self.connect_lock.lock().await;
         self.user_disconnected.store(true, Ordering::SeqCst);
         self.reconnect_gen.fetch_add(1, Ordering::SeqCst);
+        self.short_disconnect_streak.store(0, Ordering::Relaxed);
+        self.direct_short_drops.store(0, Ordering::Relaxed);
         self.disconnect_inner()
     }
 
@@ -2901,5 +3074,38 @@ mod tests {
         assert_eq!(hit_alpha.port, 28082);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_sticky_gateway_and_multi_client_kick_hints() {
+        // 1. auto 模式下处于冷却窗口内应粘滞切网关，窗口过期或显式 direct 模式不切
+        assert!(should_prefer_gateway_sticky("auto", true, 2000, 1500));
+        assert!(!should_prefer_gateway_sticky("auto", true, 1500, 1500));
+        assert!(!should_prefer_gateway_sticky("direct", true, 2000, 1500));
+        assert!(!should_prefer_gateway_sticky("auto", false, 2000, 1500));
+
+        // 2. 连续 3 次短时断连或网关侧连续 2 次收到远端 Close 应触发多端互踢提示
+        assert!(classify_disconnect_hint(1, false, true).is_none());
+        assert!(classify_disconnect_hint(2, false, true).is_none());
+        assert!(classify_disconnect_hint(2, true, true)
+            .unwrap()
+            .contains("同时在线互踢"));
+        assert!(classify_disconnect_hint(3, false, false)
+            .unwrap()
+            .contains("手机官方 Rust+ App"));
+
+        // 3. get_team_chat / get_clan_chat Protobuf 编解码验证
+        let req = AppRequest {
+            seq: 9,
+            player_id: 76561198000000001,
+            player_token: -123,
+            get_team_chat: Some(AppEmpty {}),
+            get_clan_chat: Some(AppEmpty {}),
+            ..Default::default()
+        };
+        let bytes = req.encode_to_vec();
+        let decoded = AppRequest::decode(bytes.as_slice()).unwrap();
+        assert!(decoded.get_team_chat.is_some());
+        assert!(decoded.get_clan_chat.is_some());
     }
 }

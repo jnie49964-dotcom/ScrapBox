@@ -995,6 +995,7 @@ pub struct BotStatusSnapshot {
 
 #[derive(Debug, Clone)]
 struct MemberTrack {
+    #[allow(dead_code)]
     name: String,
     is_online: bool,
     is_alive: bool,
@@ -1011,6 +1012,7 @@ struct MemberTrack {
 
 #[derive(Debug, Clone)]
 pub struct AfkMemberInfo {
+    #[allow(dead_code)]
     pub steam_id: String,
     pub name: String,
     pub grid: String,
@@ -1055,6 +1057,7 @@ struct BotRuntimeState {
     session_not_found: bool,
     clan_unavailable: bool,
     not_found_logged: bool,
+    last_ignore_self_hint_ms: u64,
 }
 
 #[derive(Clone)]
@@ -1108,6 +1111,7 @@ impl RustPlusBot {
                 session_not_found: false,
                 clan_unavailable: false,
                 not_found_logged: false,
+                last_ignore_self_hint_ms: 0,
             })),
             translate_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             send_gate: Arc::new(tokio::sync::Mutex::new(None)),
@@ -1656,6 +1660,19 @@ impl RustPlusBot {
 
         if cfg.chat_translate.enabled {
             if cfg.chat_translate.ignore_self && is_self {
+                // 30s 节流提示，避免用户自测时因「忽略自己发言」静默无反应而困惑
+                let now = now_ms();
+                let mut st = self.inner.lock_unpoison();
+                if now.saturating_sub(st.last_ignore_self_hint_ms) >= 30_000 {
+                    st.last_ignore_self_hint_ms = now;
+                    Self::push_log_locked(
+                        &mut st,
+                        "info",
+                        channel,
+                        "自动翻译",
+                        "已忽略自己发言（当前开启「忽略自己发言」，自测请在播报页关闭）",
+                    );
+                }
                 return;
             }
             if clean.chars().count() < 2 || is_skippable_noise(clean, true) {
@@ -1731,10 +1748,33 @@ impl RustPlusBot {
                     .await;
                 if res.ok {
                     if translation_looks_untranslated(&clean_owned, &res.translated_text, &target) {
+                        let mut st = bot.inner.lock_unpoison();
+                        Self::push_log_locked(
+                            &mut st,
+                            "info",
+                            &out_ch,
+                            "自动翻译",
+                            "译文与原文一致，已跳过回发",
+                        );
                         return;
                     }
                     let body = format!("[译/{who}] {}", res.translated_text);
                     let _ = bot.send_bot_text(&out_ch, &body, "out", "自动翻译").await;
+                } else {
+                    let err_reason = res
+                        .error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("翻译引擎未就绪或请求超时");
+                    let mut st = bot.inner.lock_unpoison();
+                    Self::push_log_locked(
+                        &mut st,
+                        "error",
+                        &out_ch,
+                        "自动翻译失败",
+                        &format!("未能翻译 {who} 的消息：{err_reason}"),
+                    );
                 }
             });
         }
@@ -3332,6 +3372,7 @@ mod tests {
             session_not_found: false,
             clan_unavailable: false,
             not_found_logged: false,
+            last_ignore_self_hint_ms: 0,
         }
     }
 

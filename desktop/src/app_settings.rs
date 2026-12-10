@@ -28,6 +28,7 @@ pub fn normalize_render_mode(raw: &str) -> String {
 }
 
 /// 根据渲染模式返回 Windows WebView2 启动参数
+#[cfg(windows)]
 pub fn webview_args_for_render_mode(mode: &str) -> Option<&'static str> {
     match mode {
         "cpu" => Some("--disable-gpu --disable-gpu-compositing --disable-gpu-rasterization"),
@@ -194,6 +195,7 @@ impl AppSettingsManager {
         mgr
     }
 
+    #[cfg(windows)]
     pub fn active_render_mode(&self) -> &str {
         &self.active_render_mode
     }

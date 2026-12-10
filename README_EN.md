@@ -5,8 +5,8 @@
     <a href="README.md">简体中文</a> · <strong>English</strong> · <a href="https://jnie49964-dotcom.github.io/ScrapBox/">Official Website</a>
   </p>
   <p>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.3.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_Setup_v0.5.3-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.5.3-22262e?style=for-the-badge&logo=github" alt="Release v0.5.3" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.4.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_Setup_v0.5.4-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.5.4-22262e?style=for-the-badge&logo=github" alt="Release v0.5.4" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-3b4252?style=for-the-badge" alt="License" /></a>
   </p>
 </div>
@@ -33,13 +33,13 @@
 
 ## Quick Start
 
-1. Download **[ScrapBox-Setup-v0.5.3.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.3.exe)** (Windows 10 / 11 x64, `11.74 MB`).
+1. Download **[ScrapBox-Setup-v0.5.4.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.4.exe)** (Windows 10 / 11 x64, `11.75 MB`).
 2. Complete the setup wizard (models, archives, and user data reside under `%LOCALAPPDATA%\ScrapBox` and remain intact across updates).
 3. Sign in once via Steam OpenID, then click **Pair with Server** in-game to connect automatically. Optional offline translation weights (`v6.0 Lite+` / `v6.0 Pro`) can be deployed with one click under the **Models** tab.
 
 **Installer Checksum (SHA-256)**
 ```text
-db33a824278c456c47233939679833eb716d69ed56f74eb9e26e2b6c2fee8265  ScrapBox-Setup-v0.5.3.exe
+283b0f4a8495297a762ff094d7c57e3733dbedaf390ea5b5deee1a7d0351987b  ScrapBox-Setup-v0.5.4.exe
 ```
 
 ---

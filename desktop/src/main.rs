@@ -14,7 +14,9 @@ mod server;
 mod steam;
 mod translator;
 
-use app_settings::{webview_args_for_render_mode, AppSettingsManager};
+#[cfg(windows)]
+use app_settings::webview_args_for_render_mode;
+use app_settings::AppSettingsManager;
 use game_watcher::GameWatcher;
 use local_engine::{resolve_default_data_dir, LocalEngineManager};
 use midi_player::MidiPlayerManager;
@@ -222,6 +224,22 @@ fn parse_resize_direction(cmd: &str) -> Option<ResizeDirection> {
     }
 }
 
+/// 统一释放所有后台服务与异步会话句柄
+fn shutdown_services(
+    runtime: &tokio::runtime::Runtime,
+    handoff: &owner_handoff::OwnerHandoffManager,
+    midi: &MidiPlayerManager,
+    engine: &LocalEngineManager,
+    fcm: &FcmPushManager,
+    rustplus: &RustPlusManager,
+) {
+    handoff.release_sync(runtime);
+    midi.stop_sync();
+    engine.stop_sync();
+    fcm.stop_sync();
+    rustplus.disconnect_sync();
+}
+
 struct TrayLabels {
     tooltip: &'static str,
     show: &'static str,
@@ -424,7 +442,7 @@ fn main() {
         .with_resizable(true)
         .with_title("ScrapBox")
         .with_inner_size(LogicalSize::new(1180.0, 760.0))
-        .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+        .with_min_inner_size(LogicalSize::new(880.0, 600.0))
         .with_theme(Some(Theme::Dark));
 
     if let Some(icon) = window_icon {
@@ -468,6 +486,7 @@ fn main() {
     let mut web_context = WebContext::new(Some(webview_data_dir));
 
     let nav_origin = local_origin.clone();
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut wb = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&start_url)
         .with_background_color((21, 21, 20, 255))
@@ -553,11 +572,7 @@ fn main() {
                 }
                 "quit" => {
                     login_win = None;
-                    handoff.release_sync(&runtime);
-                    midi.stop_sync();
-                    engine.stop_sync();
-                    fcm.stop_sync();
-                    rustplus.disconnect_sync();
+                    shutdown_services(&runtime, &handoff, &midi, &engine, &fcm, &rustplus);
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}
@@ -581,20 +596,12 @@ fn main() {
                 "win:hide" | "win:hide-tray" => window.set_visible(false),
                 "win:quit" => {
                     login_win = None;
-                    handoff.release_sync(&runtime);
-                    midi.stop_sync();
-                    engine.stop_sync();
-                    fcm.stop_sync();
-                    rustplus.disconnect_sync();
+                    shutdown_services(&runtime, &handoff, &midi, &engine, &fcm, &rustplus);
                     *control_flow = ControlFlow::Exit;
                 }
                 "app:restart" => {
                     login_win = None;
-                    handoff.release_sync(&runtime);
-                    midi.stop_sync();
-                    engine.stop_sync();
-                    fcm.stop_sync();
-                    rustplus.disconnect_sync();
+                    shutdown_services(&runtime, &handoff, &midi, &engine, &fcm, &rustplus);
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).spawn();
                     }
@@ -639,6 +646,13 @@ fn main() {
                         }
                     }
                 }
+                s if s.starts_with("win:zoom:") => {
+                    if let Ok(factor) = s["win:zoom:".len()..].trim().parse::<f64>() {
+                        if factor.is_finite() {
+                            let _ = webview.zoom(factor.clamp(0.75, 1.5));
+                        }
+                    }
+                }
                 other => {
                     if let Some(dir) = parse_resize_direction(other) {
                         let _ = window.drag_resize_window(dir);
@@ -675,10 +689,7 @@ fn main() {
                     login_win = None;
                 } else if _tray_icon.is_none() {
                     login_win = None;
-                    handoff.release_sync(&runtime);
-                    engine.stop_sync();
-                    fcm.stop_sync();
-                    rustplus.disconnect_sync();
+                    shutdown_services(&runtime, &handoff, &midi, &engine, &fcm, &rustplus);
                     *control_flow = ControlFlow::Exit;
                 } else {
                     show_and_focus_window(&window);
@@ -689,10 +700,7 @@ fn main() {
             }
             Event::LoopDestroyed => {
                 minimap.shutdown();
-                handoff.release_sync(&runtime);
-                fcm.stop_sync();
-                rustplus.disconnect_sync();
-                engine.stop_sync();
+                shutdown_services(&runtime, &handoff, &midi, &engine, &fcm, &rustplus);
             }
             _ => {}
         }
