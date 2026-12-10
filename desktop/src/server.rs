@@ -1,5 +1,8 @@
+use crate::app_settings::{AppSettingsManager, AppSettingsPatch};
 use crate::game_watcher::GameWatcher;
 use crate::local_engine::{LocalEngineManager, TranslateOptions};
+use crate::midi_player::MidiPlayerManager;
+use crate::minimap_overlay::{MinimapConfig, MinimapManager};
 use crate::rustplus::{CredentialPatch, RustPlusManager};
 use crate::rustplus_bot::{BotConfig, RustPlusBot};
 use crate::rustplus_fcm::FcmPushManager;
@@ -37,6 +40,9 @@ pub struct AppState {
     pub watcher: GameWatcher,
     pub fcm: FcmPushManager,
     pub bot: RustPlusBot,
+    pub app_settings: AppSettingsManager,
+    pub midi: MidiPlayerManager,
+    pub minimap: MinimapManager,
 }
 
 fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Full<Bytes>> {
@@ -53,7 +59,7 @@ fn error_json(status: StatusCode, err: &str) -> Response<Full<Bytes>> {
     json_response(status, &serde_json::json!({ "ok": false, "error": err }))
 }
 
-const MAX_JSON_BODY_BYTES: usize = 256 * 1024;
+const MAX_JSON_BODY_BYTES: usize = 3 * 1024 * 1024;
 
 async fn read_limited_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
     let limited = Limited::new(body, MAX_JSON_BODY_BYTES);
@@ -434,6 +440,56 @@ async fn handle_request(
             serde_json::json!({})
         };
 
+        if let Some(sub) = path.strip_prefix("/api/midi") {
+            let resp = handle_midi(method, sub, body_json, &state.midi);
+            return Ok(apply_cors(resp, origin.as_deref()));
+        }
+
+        if let Some(sub) = path.strip_prefix("/api/minimap") {
+            let resp = handle_minimap(method, sub, body_json, &state.minimap).await;
+            return Ok(apply_cors(resp, origin.as_deref()));
+        }
+
+        if path == "/api/app-settings" {
+            let resp = match method {
+                Method::GET => json_response(StatusCode::OK, &state.app_settings.get_public()),
+                Method::POST => {
+                    let patch: AppSettingsPatch =
+                        serde_json::from_value(body_json).unwrap_or_default();
+                    match state.app_settings.update_config(patch) {
+                        Ok(pub_cfg) => json_response(StatusCode::OK, &pub_cfg),
+                        Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+                    }
+                }
+                _ => error_json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
+            };
+            return Ok(apply_cors(resp, origin.as_deref()));
+        }
+
+        if path == "/api/rustplus/archive" && method == Method::GET {
+            let summary = state.app_settings.get_archive_summary(60);
+            return Ok(apply_cors(
+                json_response(StatusCode::OK, &summary),
+                origin.as_deref(),
+            ));
+        }
+
+        if path == "/api/rustplus/archive/open" && method == Method::POST {
+            let resp = match state.app_settings.open_archive_dir() {
+                Ok(dir) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true, "dir": dir })),
+                Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err),
+            };
+            return Ok(apply_cors(resp, origin.as_deref()));
+        }
+
+        if path == "/api/rustplus/archive/clear" && method == Method::POST {
+            let summary = state.app_settings.clear_archive();
+            return Ok(apply_cors(
+                json_response(StatusCode::OK, &summary),
+                origin.as_deref(),
+            ));
+        }
+
         if path == "/api/system-info" && method == Method::GET {
             let info = collect_system_info();
             return Ok(apply_cors(
@@ -536,6 +592,152 @@ async fn handle_request(
         .unwrap())
 }
 
+async fn handle_minimap(
+    method: Method,
+    sub: &str,
+    body: serde_json::Value,
+    minimap: &MinimapManager,
+) -> Response<Full<Bytes>> {
+    match (method, sub) {
+        (Method::GET, "/status") => json_response(StatusCode::OK, &minimap.get_status()),
+        (Method::GET, "/config") => json_response(StatusCode::OK, &minimap.get_config()),
+        (Method::POST, "/config") => {
+            let cfg: MinimapConfig = match serde_json::from_value(body) {
+                Ok(c) => c,
+                Err(_) => return error_json(StatusCode::BAD_REQUEST, "无效的小地图配置格式"),
+            };
+            let snap = minimap.update_config(cfg);
+            json_response(StatusCode::OK, &snap)
+        }
+        (Method::POST, "/refresh-map") => {
+            let force = body["force"].as_bool().unwrap_or(true);
+            match minimap.refresh_map(force).await {
+                Ok(snap) => json_response(StatusCode::OK, &snap),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        _ => error_json(StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
+fn handle_midi(
+    method: Method,
+    sub: &str,
+    body: serde_json::Value,
+    midi: &MidiPlayerManager,
+) -> Response<Full<Bytes>> {
+    match (method, sub) {
+        (Method::GET, "/overview") => json_response(StatusCode::OK, &midi.get_overview(false)),
+        (Method::POST, "/rescan") => json_response(StatusCode::OK, &midi.get_overview(true)),
+        (Method::GET, "/status") => json_response(StatusCode::OK, &midi.get_playback_status()),
+        (Method::POST, "/play") => {
+            let song_id = body["songId"].as_str().unwrap_or("");
+            let start_ms = body["startMs"].as_u64();
+            let device_id = body["deviceId"].as_u64().map(|v| v as u32);
+            let enabled_tracks = body["enabledTracks"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64().map(|n| n as usize))
+                    .collect::<Vec<_>>()
+            });
+            match midi.play_song(song_id, start_ms, enabled_tracks, device_id) {
+                Ok(st) => json_response(StatusCode::OK, &st),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        (Method::POST, "/pause") => json_response(StatusCode::OK, &midi.toggle_pause()),
+        (Method::POST, "/stop") => {
+            midi.stop_sync();
+            json_response(StatusCode::OK, &midi.get_playback_status())
+        }
+        (Method::POST, "/seek") => {
+            let pos_ms = body["positionMs"].as_u64().unwrap_or(0);
+            match midi.seek_ms(pos_ms) {
+                Ok(st) => json_response(StatusCode::OK, &st),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        (Method::POST, "/settings") => {
+            let device_id = body["deviceId"].as_u64().map(|v| v as u32);
+            let speed = body["speed"].as_f64().map(|v| v as f32);
+            let transpose = body["transpose"].as_i64().map(|v| v as i8);
+            let loop_mode = body["loopMode"].as_str().map(|s| s.to_string());
+            let clamp_rust_range = body["clampRustRange"].as_bool();
+            let enabled_tracks = body["enabledTracks"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64().map(|n| n as usize))
+                    .collect::<Vec<_>>()
+            });
+            let custom_rust_dir = body["customRustDir"].as_str().map(|s| s.to_string());
+            let ov = midi.update_settings(
+                device_id,
+                speed,
+                transpose,
+                loop_mode,
+                clamp_rust_range,
+                enabled_tracks,
+                custom_rust_dir,
+            );
+            json_response(StatusCode::OK, &ov)
+        }
+        (Method::POST, "/import") => {
+            let filename = body["filename"].as_str().unwrap_or("imported.mid");
+            let data_b64 = body["dataBase64"].as_str().unwrap_or("");
+            match midi.import_midi_base64(filename, data_b64) {
+                Ok(song) => json_response(
+                    StatusCode::OK,
+                    &serde_json::json!({ "ok": true, "song": song, "overview": midi.get_overview(false) }),
+                ),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        (Method::POST, "/delete") => {
+            let song_id = body["songId"].as_str().unwrap_or("");
+            match midi.delete_song(song_id) {
+                Ok(()) => json_response(StatusCode::OK, &midi.get_overview(false)),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        (Method::POST, "/export") => {
+            let song_id = body["songId"].as_str().unwrap_or("");
+            let custom_name = body["customName"].as_str().map(|s| s.to_string());
+            let enabled_tracks = body["enabledTracks"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64().map(|n| n as usize))
+                    .collect::<Vec<_>>()
+            });
+            match midi.export_to_rust_dir(song_id, enabled_tracks, custom_name) {
+                Ok((export_name, file_path)) => json_response(
+                    StatusCode::OK,
+                    &serde_json::json!({
+                        "ok": true,
+                        "exportName": export_name,
+                        "filePath": file_path,
+                        "overview": midi.get_overview(false)
+                    }),
+                ),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
+        }
+        (Method::POST, "/open-rust-dir") => match midi.open_rust_instruments_dir() {
+            Ok(dir) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true, "dir": dir })),
+            Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+        },
+        (Method::POST, "/setup-loopmidi") => match midi.setup_or_launch_loopmidi() {
+            Ok((action, message)) => json_response(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "ok": true,
+                    "action": action,
+                    "message": message,
+                    "overview": midi.get_overview(false),
+                }),
+            ),
+            Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err),
+        },
+        _ => error_json(StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
 async fn handle_local_engine(
     method: Method,
     sub: &str,
@@ -556,9 +758,23 @@ async fn handle_local_engine(
         }
         (Method::POST, "/deploy") => {
             let gw = body["gatewayUrl"].as_str().map(|s| s.to_string());
-            let progress = mgr.start_deploy(gw);
+            let model_id = body["modelId"]
+                .as_str()
+                .or_else(|| body["filename"].as_str())
+                .map(|s| s.to_string());
+            let progress = mgr.start_deploy(gw, model_id);
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
             json_response(StatusCode::OK, &mgr.get_deploy_progress().max_or(progress))
+        }
+        (Method::POST, "/select-model") => {
+            let model = body["modelId"]
+                .as_str()
+                .or_else(|| body["filename"].as_str())
+                .unwrap_or("");
+            match mgr.select_model(model).await {
+                Ok(st) => json_response(StatusCode::OK, &st),
+                Err(err) => error_json(StatusCode::BAD_REQUEST, &err),
+            }
         }
         (Method::POST, "/cancel") => json_response(StatusCode::OK, &mgr.cancel_deploy()),
         (Method::POST, "/start") => match mgr.start().await {
@@ -576,7 +792,8 @@ async fn handle_local_engine(
         },
         (Method::POST, "/compute-mode") => {
             let mode = body["computeMode"].as_str().unwrap_or("gpu");
-            match mgr.set_compute_mode(mode).await {
+            let idle_mins = body["idleUnloadMinutes"].as_u64().map(|v| v as u32);
+            match mgr.set_compute_mode(mode, idle_mins).await {
                 Ok(st) => json_response(StatusCode::OK, &st),
                 Err(err) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &err),
             }
@@ -597,7 +814,12 @@ async fn handle_local_engine(
                 ),
             }
         }
-        (Method::DELETE, "/model") => json_response(StatusCode::OK, &mgr.remove_model().await),
+        (Method::DELETE, "/model") => {
+            let target = body["filename"]
+                .as_str()
+                .or_else(|| body["modelId"].as_str());
+            json_response(StatusCode::OK, &mgr.remove_model(target).await)
+        }
         _ => error_json(StatusCode::NOT_FOUND, "not_found"),
     }
 }
@@ -903,8 +1125,8 @@ mod tests {
     }
 
     #[test]
-    fn max_json_body_limit_is_256kb() {
-        assert_eq!(MAX_JSON_BODY_BYTES, 256 * 1024);
+    fn max_json_body_limit_is_3mb() {
+        assert_eq!(MAX_JSON_BODY_BYTES, 3 * 1024 * 1024);
     }
 
     #[test]

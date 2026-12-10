@@ -29,7 +29,8 @@ export function minutesToSwitch(s: RustPlusState): number {
 
 export const ROUTE_LABEL: Record<ClanMessage['route'], string> = {
   l0: '秒译',
-  local_v3: '本机',
+  local_v3: '本机 1.8B',
+  local_v4_tg4b: '本机 4B Pro',
   hybrid_cloud: '云端精译',
   cloud: '云端',
   custom: '自填 API',

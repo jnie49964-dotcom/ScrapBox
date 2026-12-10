@@ -9,9 +9,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const islPath = path.join(rootDir, 'installer', 'ChineseSimplified.isl');
 const issPath = path.join(rootDir, 'installer', 'ScrapBox.iss');
-const sourceExe = path.join(rootDir, 'ScrapBox.exe');
+const baseExe = path.join(rootDir, 'ScrapBox.exe');
+const newerExe = path.join(rootDir, 'ScrapBox-new.exe');
+const sourceExe =
+  fs.existsSync(newerExe) &&
+  (!fs.existsSync(baseExe) || fs.statSync(newerExe).mtimeMs > fs.statSync(baseExe).mtimeMs)
+    ? newerExe
+    : baseExe;
 const releaseDir = path.join(rootDir, 'release');
-const version = '0.4.0';
+const version = '0.5.3';
 const setupExe = path.join(releaseDir, `ScrapBox-Setup-v${version}.exe`);
 const shaFile = path.join(releaseDir, 'SHA256SUMS.txt');
 const buildEnv = loadReleaseBuildEnv(rootDir);
@@ -55,7 +61,7 @@ if (fs.existsSync(islPath)) {
   }
 }
 
-const isccArgs = [];
+const isccArgs = [`/DMySourceExe=${sourceExe}`];
 const customUrl = (buildEnv.SCRAPBOX_DEFAULT_GATEWAY_URL || '').trim();
 if (customUrl) {
   isccArgs.push(`/DMyAppURL=${customUrl}`);

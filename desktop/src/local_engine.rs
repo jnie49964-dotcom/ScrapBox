@@ -23,7 +23,7 @@ pub const DEFAULT_GATEWAY_URL: &str = match option_env!("SCRAPBOX_DEFAULT_GATEWA
     Some(v) if !v.is_empty() => v,
     _ => "https://api.scrapbox.example.com",
 };
-pub const DEFAULT_MODEL_FILENAME: &str = "scrapbox-mt-v3-q5_k_m.gguf";
+pub const DEFAULT_MODEL_FILENAME: &str = "scrapbox-mt-v6-half-28l-1_59g-iq4_xs.gguf";
 pub const DEFAULT_PORT: u16 = 18080;
 
 #[cfg(windows)]
@@ -111,6 +111,9 @@ pub struct LocalEngineStatus {
     pub installed: bool,
     pub running: bool,
     pub engine_available: bool,
+    pub active_model_id: String,
+    pub model_family: String,
+    pub installed_models: Vec<String>,
     pub model_name: String,
     pub quant: String,
     pub engine_path: String,
@@ -125,6 +128,7 @@ pub struct LocalEngineStatus {
     pub job_object_bound: bool,
     pub compute_mode: String,
     pub active_device: String,
+    pub idle_unload_minutes: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,10 +299,12 @@ struct ManifestResponse {
     models: Option<Vec<ManifestModel>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct ManifestModel {
+    id: Option<String>,
     filename: Option<String>,
     url: Option<String>,
+    mirrors: Option<Vec<String>>,
     bytes: Option<u64>,
     sha256: Option<String>,
 }
@@ -1378,12 +1384,364 @@ fn default_compute_mode() -> String {
     "gpu".to_string()
 }
 
+fn default_model_filename() -> String {
+    DEFAULT_MODEL_FILENAME.to_string()
+}
+
 fn normalize_compute_mode(raw: &str) -> String {
-    if raw.trim().eq_ignore_ascii_case("cpu") {
-        "cpu".to_string()
-    } else {
-        "gpu".to_string()
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cpu" => "cpu".to_string(),
+        "balanced" | "half" | "ngl16" => "balanced".to_string(),
+        "igpu" | "integrated" => "igpu".to_string(),
+        _ => "gpu".to_string(),
     }
+}
+
+pub fn is_translategemma_model(filename: &str) -> bool {
+    let low = filename.to_ascii_lowercase();
+    low.contains("tg4b")
+        || low.contains("translategemma")
+        || low.contains("gemma")
+        || low.contains("-v5-")
+        || low.contains("-v6-")
+}
+
+pub fn is_v6_model(filename: &str) -> bool {
+    filename.to_ascii_lowercase().contains("-v6-")
+}
+
+/// 剥离 Rust 聊天富文本颜色前缀（如 `c:9258e279|...`），译后再原样拼回以保证 100% 零损坏
+pub fn strip_rust_color_prefix(text: &str) -> (&str, &str) {
+    static COLOR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = COLOR_RE.get_or_init(|| Regex::new(r"(?i)^c:[0-9a-f]{6,12}\|").unwrap());
+    if let Some(m) = re.find(text) {
+        (&text[..m.end()], text[m.end()..].trim())
+    } else {
+        ("", text)
+    }
+}
+
+/// 将俄语键盘误敲出的视觉谐音地图坐标（如 `аеб` -> `AE6`）归一为标准拉丁网格坐标
+pub fn normalize_cyrillic_grid_homoglyphs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+
+    let is_sep = |c: char| c.is_whitespace() || matches!(c, '?' | '!' | '.' | ',' | ':' | ';' | '(' | ')' | '[' | ']');
+    let map_letter = |c: char| -> Option<char> {
+        match c.to_lowercase().next()? {
+            'а' => Some('A'),
+            'в' => Some('B'),
+            'е' => Some('E'),
+            'к' => Some('K'),
+            'м' => Some('M'),
+            'н' => Some('H'),
+            'о' => Some('O'),
+            'р' => Some('P'),
+            'с' => Some('C'),
+            'т' => Some('T'),
+            'у' => Some('Y'),
+            'х' => Some('X'),
+            _ => None,
+        }
+    };
+    let map_digit = |c: char| -> Option<char> {
+        if c.is_ascii_digit() {
+            return Some(c);
+        }
+        match c.to_lowercase().next()? {
+            'б' => Some('6'),
+            'з' => Some('3'),
+            'ч' => Some('4'),
+            _ => None,
+        }
+    };
+
+    while i < n {
+        if is_sep(chars[i]) {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < n && !is_sep(chars[i]) {
+            i += 1;
+        }
+        let tok = &chars[start..i];
+        let mut replaced: Option<String> = None;
+        // 仅处理 2~4 字符且包含至少一个西里尔字母的独立 token，匹配 [1..=2 字母][1..=2 数字<=35]
+        if (2..=4).contains(&tok.len()) && tok.iter().any(|c| ('\u{0400}'..='\u{04ff}').contains(c)) {
+            'split: for l_len in 1..=2usize {
+                if l_len >= tok.len() {
+                    break;
+                }
+                let d_len = tok.len() - l_len;
+                if !(1..=2).contains(&d_len) {
+                    continue;
+                }
+                let mut lat = String::with_capacity(l_len);
+                let mut dig = String::with_capacity(d_len);
+                let mut ok = true;
+                for &c in &tok[..l_len] {
+                    if let Some(m) = map_letter(c) {
+                        lat.push(m);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                for &c in &tok[l_len..] {
+                    if let Some(d) = map_digit(c) {
+                        dig.push(d);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    if let Ok(num) = dig.parse::<u32>() {
+                        if num <= 35 {
+                            replaced = Some(format!("{lat}{dig}"));
+                            break 'split;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rep) = replaced {
+            out.push_str(&rep);
+        } else {
+            for &c in tok {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// 根据权重文件名推断 (model_id, display_name, quant, family)
+fn infer_model_meta(filename: &str) -> (String, String, String, String) {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("scrapbox-mt-v6-half-28l-1_59g-iq4_xs")
+        .to_string();
+    let low = stem.to_ascii_lowercase();
+    let quant = if low.contains("iq4_xs") {
+        "IQ4_XS"
+    } else if low.contains("iq3_m") {
+        "IQ3_M"
+    } else if low.contains("q4_k_m") {
+        "Q4_K_M"
+    } else if low.contains("q5_k_m") {
+        "Q5_K_M"
+    } else if low.contains("q8_0") {
+        "Q8_0"
+    } else {
+        "Q4_K_M"
+    }
+    .to_string();
+    if is_translategemma_model(&low) {
+        let display_name = if low.contains("-v6-half") || low.contains("28l") {
+            "ScrapBox v6.0 Lite+ (28L)"
+        } else if low.contains("-v6-pro") {
+            "ScrapBox v6.0 Pro (4B)"
+        } else if low.contains("-v5") {
+            "ScrapBox v5 Pro (4B)"
+        } else {
+            "ScrapBox v2.0 Pro (4B)"
+        };
+        (
+            stem,
+            display_name.to_string(),
+            quant,
+            "translategemma".to_string(),
+        )
+    } else {
+        (
+            stem,
+            "ScrapBox v1.0 Lite (1.8B)".to_string(),
+            quant,
+            "hymt".to_string(),
+        )
+    }
+}
+
+/// 扫描 models_dir 中已完整下载的 .gguf 模型文件名
+fn scan_installed_models(models_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(models_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.to_ascii_lowercase().ends_with(".gguf") {
+                continue;
+            }
+            if let Ok(meta) = fs::metadata(&path) {
+                if meta.len() > 1_000_000 {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 通过 llama-server --list-devices 自动探测集成显卡 (Intel UHD/Iris / AMD Radeon 核显 / 副卡 Vulkan1)
+fn detect_igpu_vulkan_device(engine_bin: &str) -> Option<String> {
+    let mut cmd = Command::new(engine_bin);
+    cmd.arg("--list-devices")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().ok()?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut vulkan_devs: Vec<(String, String)> = Vec::new();
+    for line in combined.lines() {
+        let trimmed = line.trim();
+        // 形如: "Vulkan0: NVIDIA GeForce RTX 3080 ..." 或 "  Vulkan1: Intel(R) UHD Graphics 770 ..."
+        if let Some(pos) = trimmed.find("Vulkan") {
+            let rest = &trimmed[pos..];
+            if let Some((dev_id, desc)) = rest.split_once(':') {
+                let id = dev_id.trim();
+                if id.starts_with("Vulkan") && id.len() <= 10 {
+                    vulkan_devs.push((id.to_string(), desc.trim().to_ascii_lowercase()));
+                }
+            }
+        }
+    }
+    // 优先匹配 Intel / AMD 核显关键词
+    for (id, desc) in &vulkan_devs {
+        if desc.contains("intel")
+            || desc.contains("uhd")
+            || desc.contains("iris")
+            || desc.contains("radeon(tm) graphics")
+            || desc.contains("vega")
+            || desc.contains("integrated")
+        {
+            return Some(id.clone());
+        }
+    }
+    // 其次若存在多张 Vulkan 设备且第一张是 NVIDIA 独显，则选第二张
+    if vulkan_devs.len() >= 2 && (vulkan_devs[0].1.contains("nvidia") || vulkan_devs[0].1.contains("geforce") || vulkan_devs[0].1.contains("rtx")) {
+        return Some(vulkan_devs[1].0.clone());
+    }
+    None
+}
+
+/// 智能上下文门控：仅在短句/追问/含指代词或双义词时向 TranslateGemma 注入 [上文]
+pub fn tg_needs_recent_context(text: &str) -> bool {
+    let s = text.trim();
+    if s.is_empty() {
+        return false;
+    }
+    static EN_RE: OnceLock<Regex> = OnceLock::new();
+    static ZH_RE: OnceLock<Regex> = OnceLock::new();
+    let en_re = EN_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:it|its|this|that|these|those|him|her|them|they|he|she|there|here|one|ones|more|again|too|same|both|some|none|still|already|yet|rq|either|neither|u2|t1|t2|t3|m8|b4)\b").unwrap()
+    });
+    let zh_re = ZH_RE.get_or_init(|| {
+        Regex::new(r"(?:他|她|它|他们|这个|那个|这里|那里|有的|没有|还有|再来|一样|也是|带上|给个|给我|哪儿|在哪|如果)").unwrap()
+    });
+    if en_re.is_match(s) || zh_re.is_match(s) {
+        return true;
+    }
+    let words = s.split_whitespace().count();
+    let chars = s.chars().count();
+    if words <= 4 && chars <= 22 {
+        if s.ends_with('?') || s.ends_with('？') || (words <= 3 && chars <= 14) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 构造 TranslateGemma-4B v4 官方模板 + 紧凑上下文/锁定词/术语槽位（不含重复 <bos>）
+pub fn format_translategemma_prompt(
+    src_short: &str,
+    target_lang: &str,
+    text: &str,
+    glossary_hits: &[(String, String)],
+    protected_players: &[String],
+    context: &[String],
+) -> String {
+    let tg_code = |short: &str| match short {
+        "zh" | "zh-CN" | "zh-Hans" => ("zh-Hans", "Chinese"),
+        "ru" => ("ru", "Russian"),
+        "ja" => ("ja", "Japanese"),
+        "ko" => ("ko", "Korean"),
+        _ => ("en", "English"),
+    };
+    let (s_code, s_name) = tg_code(src_short);
+    let (t_code, t_name) = tg_code(normalize_short_lang(target_lang));
+
+    let mut header = Vec::new();
+    if !protected_players.is_empty() {
+        let locks: Vec<&str> = protected_players
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .take(5)
+            .collect();
+        if !locks.is_empty() {
+            header.push(format!("[锁定] {}", locks.join(", ")));
+        }
+    }
+    if !glossary_hits.is_empty() {
+        let terms: Vec<String> = glossary_hits
+            .iter()
+            .take(4)
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        if !terms.is_empty() {
+            header.push(format!("[术语] {}", terms.join("; ")));
+        }
+    }
+    if !context.is_empty() && tg_needs_recent_context(text) {
+        let ctx: Vec<String> = context
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(|c| c.replace(['\r', '\n'], " ").trim().chars().take(65).collect::<String>())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if !ctx.is_empty() {
+            header.push(format!("[上文] {}", ctx.join(" | ")));
+        }
+    }
+
+    let payload = if header.is_empty() {
+        text.trim().to_string()
+    } else {
+        format!("{}\n[原文] {}", header.join("\n"), text.trim())
+    };
+
+    format!(
+        "<start_of_turn>user\nYou are a professional {s_name} ({s_code}) to {t_name} ({t_code}) translator. \
+Your goal is to accurately convey the meaning and nuances of the original {s_name} text \
+while adhering to {t_name} grammar, vocabulary, and cultural sensitivities.\n\
+Produce only the {t_name} translation, without any additional explanations or commentary. \
+Please translate the following {s_name} text into {t_name}:\n\n\n\
+{payload}<end_of_turn>\n<start_of_turn>model\n"
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1391,12 +1749,18 @@ fn normalize_compute_mode(raw: &str) -> String {
 struct EnginePrefs {
     #[serde(default = "default_compute_mode")]
     compute_mode: String,
+    #[serde(default = "default_model_filename")]
+    model_filename: String,
+    #[serde(default)]
+    idle_unload_minutes: u32,
 }
 
 impl Default for EnginePrefs {
     fn default() -> Self {
         Self {
             compute_mode: default_compute_mode(),
+            model_filename: default_model_filename(),
+            idle_unload_minutes: 0,
         }
     }
 }
@@ -1406,6 +1770,8 @@ struct EngineRuntime {
     child: Option<Child>,
     job: Option<JobHandle>,
     compute_mode: String,
+    idle_unload_minutes: u32,
+    last_used_at: Instant,
     active_device: Option<String>,
     latencies: VecDeque<u64>,
     deploy: DeployProgress,
@@ -1426,6 +1792,8 @@ pub struct LocalEngineManager {
     start_lock: Arc<tokio::sync::Mutex<()>>,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
+    idle_watcher_started: Arc<AtomicBool>,
+    state_change_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 impl LocalEngineManager {
@@ -1446,11 +1814,31 @@ impl LocalEngineManager {
         let models_dir = data_dir.join("models");
         let pid_file = data_dir.join("engine.pid");
         let prefs_file = data_dir.join("engine-prefs.json");
-        let compute_mode = fs::read_to_string(&prefs_file)
+        let prefs = fs::read_to_string(&prefs_file)
             .ok()
             .and_then(|raw| serde_json::from_str::<EnginePrefs>(&raw).ok())
-            .map(|p| normalize_compute_mode(&p.compute_mode))
-            .unwrap_or_else(default_compute_mode);
+            .unwrap_or_default();
+        let compute_mode = normalize_compute_mode(&prefs.compute_mode);
+        let idle_unload_minutes = prefs.idle_unload_minutes.min(60);
+        let saved_name = Path::new(prefs.model_filename.trim())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && s.to_ascii_lowercase().ends_with(".gguf"))
+            .unwrap_or(DEFAULT_MODEL_FILENAME)
+            .to_string();
+        // 若持久化指向的模型不存在但 models_dir 里已有其他 .gguf，优先保留持久化名以免覆盖用户选择
+        let model_filename = if models_dir.join(&saved_name).is_file() {
+            saved_name
+        } else {
+            let installed = scan_installed_models(&models_dir);
+            if installed.contains(&saved_name) {
+                saved_name
+            } else if let Some(first) = installed.into_iter().next() {
+                first
+            } else {
+                saved_name
+            }
+        };
 
         Self {
             data_dir,
@@ -1460,10 +1848,12 @@ impl LocalEngineManager {
             port,
             http,
             inner: Arc::new(Mutex::new(EngineRuntime {
-                model_filename: DEFAULT_MODEL_FILENAME.to_string(),
+                model_filename,
                 child: None,
                 job: None,
                 compute_mode,
+                idle_unload_minutes,
+                last_used_at: Instant::now(),
                 active_device: None,
                 latencies: VecDeque::with_capacity(50),
                 deploy: DeployProgress::default(),
@@ -1474,17 +1864,79 @@ impl LocalEngineManager {
             start_lock: Arc::new(tokio::sync::Mutex::new(())),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(Notify::new()),
+            idle_watcher_started: Arc::new(AtomicBool::new(false)),
+            state_change_hook: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn persist_prefs(&self, compute_mode: &str) {
-        let _ = fs::create_dir_all(&self.data_dir);
-        let prefs = EnginePrefs {
-            compute_mode: normalize_compute_mode(compute_mode),
+    pub fn set_state_change_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.state_change_hook.lock_unpoison() = Some(hook);
+    }
+
+    /// 零耗时检查本机 llama-server 子进程是否仍在运行（避免单并发推理繁忙时 /health 700ms 超时造成误判停机）
+    pub fn has_live_process(&self) -> bool {
+        let mut guard = self.inner.lock_unpoison();
+        if let Some(ch) = guard.child.as_mut() {
+            match ch.try_wait() {
+                Ok(None) => return true,
+                _ => {
+                    guard.child = None;
+                    guard.job = None;
+                    guard.active_device = None;
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    fn fire_state_change_hook(&self) {
+        let cb = self.state_change_hook.lock_unpoison().clone();
+        if let Some(f) = cb {
+            f();
+        }
+    }
+
+    fn persist_current_prefs(&self) {
+        let prefs = {
+            let guard = self.inner.lock_unpoison();
+            EnginePrefs {
+                compute_mode: normalize_compute_mode(&guard.compute_mode),
+                model_filename: guard.model_filename.clone(),
+                idle_unload_minutes: guard.idle_unload_minutes.min(60),
+            }
         };
+        let _ = fs::create_dir_all(&self.data_dir);
         if let Ok(json) = serde_json::to_string_pretty(&prefs) {
             let _ = fs::write(&self.prefs_file, json);
         }
+    }
+
+    fn ensure_idle_watcher(&self) {
+        if self
+            .idle_watcher_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let (idle_mins, elapsed_secs, has_child) = {
+                    let guard = mgr.inner.lock_unpoison();
+                    (
+                        guard.idle_unload_minutes,
+                        guard.last_used_at.elapsed().as_secs(),
+                        guard.child.is_some(),
+                    )
+                };
+                if idle_mins > 0 && has_child && elapsed_secs >= u64::from(idle_mins) * 60 {
+                    let _ = mgr.stop().await;
+                }
+            }
+        });
     }
 
     pub fn get_model_path(&self, filename: Option<&str>) -> PathBuf {
@@ -1536,7 +1988,10 @@ impl LocalEngineManager {
     }
 
     pub async fn get_status(&self) -> LocalEngineStatus {
-        let model_path = self.get_model_path(None);
+        let active_filename = self.inner.lock_unpoison().model_filename.clone();
+        let (active_model_id, model_name, quant, model_family) = infer_model_meta(&active_filename);
+        let installed_models = scan_installed_models(&self.models_dir);
+        let model_path = self.get_model_path(Some(&active_filename));
         let (installed, model_size_bytes) = match fs::metadata(&model_path) {
             Ok(st) if st.is_file() && st.len() > 0 => (true, st.len()),
             _ => (false, 0),
@@ -1544,7 +1999,7 @@ impl LocalEngineManager {
         let engine_bin = find_llama_server(&self.data_dir);
         let running = self.is_server_healthy(750).await;
 
-        let (mut pid, p50_ms, p90_ms, job_bound, compute_mode, active_device_opt) = {
+        let (mut pid, p50_ms, p90_ms, job_bound, compute_mode, idle_unload_minutes, active_device_opt) = {
             let mut guard = self.inner.lock_unpoison();
             let child_pid = match guard.child.as_mut() {
                 Some(ch) => match ch.try_wait() {
@@ -1564,6 +2019,7 @@ impl LocalEngineManager {
                 percentile(&guard.latencies, 90.0),
                 guard.job.is_some(),
                 guard.compute_mode.clone(),
+                guard.idle_unload_minutes,
                 guard.active_device.clone(),
             )
         };
@@ -1587,8 +2043,11 @@ impl LocalEngineManager {
             installed,
             running,
             engine_available: engine_bin.is_some(),
-            model_name: "ScrapBox-MT-1.8B-v3".to_string(),
-            quant: "Q5_K_M".to_string(),
+            active_model_id,
+            model_family,
+            installed_models,
+            model_name,
+            quant,
             engine_path: engine_bin.unwrap_or_else(|| "未检测到 llama-server（请安装 llama.cpp）".to_string()),
             model_path: model_path.to_string_lossy().to_string(),
             model_size_bytes,
@@ -1601,41 +2060,60 @@ impl LocalEngineManager {
             job_object_bound: job_bound,
             compute_mode,
             active_device,
+            idle_unload_minutes,
         }
     }
 
-    async fn spawn_and_wait(&self, engine_bin: &str, model_path: &Path, ngl: u32) -> Result<(), String> {
+    async fn spawn_and_wait(
+        &self,
+        engine_bin: &str,
+        model_path: &Path,
+        ngl: u32,
+        device_opt: Option<&str>,
+        active_label: &str,
+    ) -> Result<(), String> {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let threads = cpus.saturating_sub(1).clamp(2, 8);
+        let threads = cpus.saturating_sub(1).clamp(2, 6);
 
         let mut cmd = Command::new(engine_bin);
-        cmd.args([
-            "-m",
-            &model_path.to_string_lossy(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &self.port.to_string(),
-            "-c",
-            "1024",
-            "-np",
-            "1",
-            "-fa",
-            "on",
-            "--cache-type-k",
-            "q8_0",
-            "--cache-type-v",
-            "q8_0",
-            "-ngl",
-            &ngl.to_string(),
-            "-t",
-            &threads.to_string(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        let mut args_vec = vec![
+            "-m".to_string(),
+            model_path.to_string_lossy().to_string(),
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            self.port.to_string(),
+            "-c".to_string(),
+            "512".to_string(),
+            "-b".to_string(),
+            "256".to_string(),
+            "-ub".to_string(),
+            "256".to_string(),
+            "-np".to_string(),
+            "1".to_string(),
+            "-fa".to_string(),
+            "on".to_string(),
+            "--cache-type-k".to_string(),
+            "q8_0".to_string(),
+            "--cache-type-v".to_string(),
+            "q8_0".to_string(),
+            "-ngl".to_string(),
+            ngl.to_string(),
+            "-t".to_string(),
+            threads.to_string(),
+        ];
+        if let Some(dev) = device_opt {
+            if !dev.trim().is_empty() {
+                args_vec.push("--device".to_string());
+                args_vec.push(dev.trim().to_string());
+            }
+        }
+        cmd.args(&args_vec)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
 
@@ -1652,10 +2130,11 @@ impl LocalEngineManager {
             let mut guard = self.inner.lock_unpoison();
             guard.child = Some(child);
             guard.job = job;
-            guard.active_device = Some(if ngl > 0 { "gpu" } else { "cpu" }.to_string());
+            guard.last_used_at = Instant::now();
+            guard.active_device = Some(active_label.to_string());
         }
 
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline {
             {
                 let mut guard = self.inner.lock_unpoison();
@@ -1677,10 +2156,13 @@ impl LocalEngineManager {
     }
 
     async fn start_inner(&self) -> Result<LocalEngineStatus, String> {
+        self.ensure_idle_watcher();
         if self.is_server_healthy(700).await {
+            self.inner.lock_unpoison().last_used_at = Instant::now();
             return Ok(self.get_status().await);
         }
-        let model_path = self.get_model_path(None);
+        let active_filename = self.inner.lock_unpoison().model_filename.clone();
+        let model_path = self.get_model_path(Some(&active_filename));
         if !model_path.is_file() {
             return Err("本机模型文件尚未部署，请先点击「一键部署本机模型」".to_string());
         }
@@ -1688,18 +2170,61 @@ impl LocalEngineManager {
             .ok_or_else(|| "未检测到 llama-server，请先安装 llama.cpp 或放入引擎目录".to_string())?;
 
         let compute_mode = self.inner.lock_unpoison().compute_mode.clone();
-        if compute_mode == "cpu" {
-            if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0).await {
-                let _ = self.stop_inner().await;
-                return Err(cpu_err);
+        let is_4b = is_translategemma_model(&active_filename);
+
+        match compute_mode.as_str() {
+            "cpu" => {
+                if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0, None, "cpu").await {
+                    let _ = self.stop_inner().await;
+                    return Err(cpu_err);
+                }
             }
-        } else if let Err(first_err) = self.spawn_and_wait(&engine_bin, &model_path, 99).await {
-            let _ = self.stop_inner().await;
-            if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0).await {
-                let _ = self.stop_inner().await;
-                return Err(if cpu_err.is_empty() { first_err } else { cpu_err });
+            "igpu" => {
+                let igpu_dev = detect_igpu_vulkan_device(&engine_bin);
+                if let Some(dev) = igpu_dev {
+                    if let Err(_igpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 99, Some(&dev), "igpu").await {
+                        let _ = self.stop_inner().await;
+                        if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0, None, "cpu").await {
+                            let _ = self.stop_inner().await;
+                            return Err(cpu_err);
+                        }
+                    }
+                } else {
+                    // 未检测到独立核显时自动安全回退纯 CPU（同样保证 0 独显占用）
+                    if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0, None, "cpu").await {
+                        let _ = self.stop_inner().await;
+                        return Err(cpu_err);
+                    }
+                }
+            }
+            "balanced" => {
+                let is_28l = active_filename.to_ascii_lowercase().contains("28l");
+                let target_ngl = if is_28l {
+                    14
+                } else if is_4b {
+                    16
+                } else {
+                    99
+                };
+                if let Err(first_err) = self.spawn_and_wait(&engine_bin, &model_path, target_ngl, None, "balanced").await {
+                    let _ = self.stop_inner().await;
+                    if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0, None, "cpu").await {
+                        let _ = self.stop_inner().await;
+                        return Err(if cpu_err.is_empty() { first_err } else { cpu_err });
+                    }
+                }
+            }
+            _ => {
+                if let Err(first_err) = self.spawn_and_wait(&engine_bin, &model_path, 99, None, "gpu").await {
+                    let _ = self.stop_inner().await;
+                    if let Err(cpu_err) = self.spawn_and_wait(&engine_bin, &model_path, 0, None, "cpu").await {
+                        let _ = self.stop_inner().await;
+                        return Err(if cpu_err.is_empty() { first_err } else { cpu_err });
+                    }
+                }
             }
         }
+        self.fire_state_change_hook();
         Ok(self.get_status().await)
     }
 
@@ -1717,6 +2242,7 @@ impl LocalEngineManager {
         }
         drop(job_opt);
         let _ = fs::remove_file(&self.pid_file);
+        self.fire_state_change_hook();
         self.get_status().await
     }
 
@@ -1753,17 +2279,24 @@ impl LocalEngineManager {
         self.start_inner().await
     }
 
-    /// 切换推理模式（"gpu" | "cpu"），持久化到 engine-prefs.json；若引擎正在运行则平滑重启生效
-    pub async fn set_compute_mode(&self, mode: &str) -> Result<LocalEngineStatus, String> {
+    /// 切换推理运行方案（"gpu" | "balanced" | "igpu" | "cpu"）与可选空闲释放分钟数，持久化到 engine-prefs.json
+    pub async fn set_compute_mode(
+        &self,
+        mode: &str,
+        idle_unload_minutes: Option<u32>,
+    ) -> Result<LocalEngineStatus, String> {
         let normalized = normalize_compute_mode(mode);
         let _guard = self.start_lock.lock().await;
         let (prev_mode, has_child) = {
             let mut guard = self.inner.lock_unpoison();
             let prev = guard.compute_mode.clone();
             guard.compute_mode = normalized.clone();
+            if let Some(mins) = idle_unload_minutes {
+                guard.idle_unload_minutes = mins.min(60);
+            }
             (prev, guard.child.is_some())
         };
-        self.persist_prefs(&normalized);
+        self.persist_current_prefs();
 
         let running = has_child || self.is_server_healthy(500).await;
         if running && prev_mode != normalized {
@@ -1771,6 +2304,48 @@ impl LocalEngineManager {
             return self.start_inner().await;
         }
         Ok(self.get_status().await)
+    }
+
+    /// 切换当前激活的已安装模型（传入 modelId 或 .gguf 文件名），平滑重启引擎生效
+    pub async fn select_model(&self, model_id_or_filename: &str) -> Result<LocalEngineStatus, String> {
+        let raw = model_id_or_filename.trim();
+        if raw.is_empty() {
+            return Err("请指定要切换的模型".to_string());
+        }
+        let target_filename = if raw.to_ascii_lowercase().ends_with(".gguf") {
+            Path::new(raw)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(raw)
+                .to_string()
+        } else {
+            format!("{raw}.gguf")
+        };
+        let target_path = self.get_model_path(Some(&target_filename));
+        if !target_path.is_file() {
+            return Err(format!("模型文件尚未下载：{target_filename}"));
+        }
+
+        let _guard = self.start_lock.lock().await;
+        let (prev_file, has_child) = {
+            let mut guard = self.inner.lock_unpoison();
+            let prev = guard.model_filename.clone();
+            guard.model_filename = target_filename.clone();
+            guard.latencies.clear();
+            (prev, guard.child.is_some())
+        };
+        self.persist_current_prefs();
+
+        let running = has_child || self.is_server_healthy(500).await;
+        if running && prev_file != target_filename {
+            let _ = self.stop_inner().await;
+            return self.start_inner().await;
+        }
+        Ok(self.get_status().await)
+    }
+
+    pub fn active_model_filename(&self) -> String {
+        self.inner.lock_unpoison().model_filename.clone()
     }
 
     pub fn cancel_deploy(&self) -> DeployProgress {
@@ -1790,7 +2365,7 @@ impl LocalEngineManager {
         guard.deploy.clone()
     }
 
-    pub fn start_deploy(&self, gateway_url: Option<String>) -> DeployProgress {
+    pub fn start_deploy(&self, gateway_url: Option<String>, model_id: Option<String>) -> DeployProgress {
         {
             let mut guard = self.inner.lock_unpoison();
             if guard.deploy_running {
@@ -1818,8 +2393,11 @@ impl LocalEngineManager {
 
         let mgr = self.clone();
         let gw = gateway_url.unwrap_or_else(|| DEFAULT_GATEWAY_URL.to_string());
+        let target_model = model_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         tokio::spawn(async move {
-            mgr.run_deploy(gw).await;
+            mgr.run_deploy(gw, target_model).await;
             let mut guard = mgr.inner.lock_unpoison();
             guard.deploy_running = false;
         });
@@ -2016,7 +2594,7 @@ impl LocalEngineManager {
         Ok(())
     }
 
-    async fn run_deploy(&self, gateway_url: String) {
+    async fn run_deploy(&self, gateway_url: String, target_model_id: Option<String>) {
         let base = gateway_url.trim().trim_end_matches('/').to_string();
         let base = if base.is_empty() {
             DEFAULT_GATEWAY_URL.to_string()
@@ -2036,10 +2614,28 @@ impl LocalEngineManager {
                 .json()
                 .await
                 .map_err(|_| "服务器模型清单格式无效".to_string())?;
-            let entry = mf
+            let models = mf
                 .models
-                .and_then(|mut v| if v.is_empty() { None } else { Some(v.remove(0)) })
+                .filter(|v| !v.is_empty())
                 .ok_or_else(|| "服务器模型清单格式无效".to_string())?;
+            let entry = if let Some(ref wanted) = target_model_id {
+                let w_low = wanted.trim().to_ascii_lowercase();
+                let w_stem = w_low.trim_end_matches(".gguf");
+                models
+                    .iter()
+                    .find(|m| {
+                        m.id.as_deref()
+                            .is_some_and(|id| id.to_ascii_lowercase() == w_low || id.to_ascii_lowercase() == w_stem)
+                            || m.filename.as_deref().is_some_and(|f| {
+                                let fl = f.to_ascii_lowercase();
+                                fl == w_low || fl.trim_end_matches(".gguf") == w_stem
+                            })
+                    })
+                    .cloned()
+                    .ok_or_else(|| format!("模型清单中未找到目标模型：{wanted}"))?
+            } else {
+                models[0].clone()
+            };
             let raw_url = entry.url.filter(|s| !s.trim().is_empty()).ok_or_else(|| "服务器模型清单格式无效".to_string())?;
             let raw_name = entry.filename.filter(|s| !s.trim().is_empty()).ok_or_else(|| "服务器模型清单格式无效".to_string())?;
 
@@ -2047,22 +2643,34 @@ impl LocalEngineManager {
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| DEFAULT_MODEL_FILENAME.to_string());
-            {
-                self.inner.lock_unpoison().model_filename = filename.clone();
-            }
 
             fs::create_dir_all(&self.models_dir).map_err(|e| format!("创建模型目录失败: {e}"))?;
             let target_path = self.get_model_path(Some(&filename));
             let part_path = PathBuf::from(format!("{}.part", target_path.to_string_lossy()));
             let expected_bytes = entry.bytes.unwrap_or(0);
             let expected_sha = entry.sha256.unwrap_or_default().trim().to_ascii_lowercase();
-            let asset_url = if raw_url.starts_with("http") {
-                raw_url
-            } else if raw_url.starts_with('/') {
-                format!("{base}{raw_url}")
-            } else {
-                format!("{base}/{raw_url}")
+
+            let resolve_url = |u: &str| -> String {
+                if u.starts_with("http") {
+                    u.to_string()
+                } else if u.starts_with('/') {
+                    format!("{base}{u}")
+                } else {
+                    format!("{base}/{u}")
+                }
             };
+            let mut candidate_urls: Vec<String> = vec![resolve_url(raw_url.trim())];
+            if let Some(mirrors) = entry.mirrors {
+                for m in mirrors {
+                    let trimmed = m.trim();
+                    if !trimmed.is_empty() {
+                        let resolved = resolve_url(trimmed);
+                        if !candidate_urls.contains(&resolved) {
+                            candidate_urls.push(resolved);
+                        }
+                    }
+                }
+            }
 
             // 检查是否已安装且哈希一致
             if let Ok(st) = fs::metadata(&target_path) {
@@ -2091,6 +2699,17 @@ impl LocalEngineManager {
                     .map_err(|e| format!("校验任务异常: {e}"))??;
 
                     if expected_sha.is_empty() || actual_sha == expected_sha {
+                        let need_restart = {
+                            let mut guard = self.inner.lock_unpoison();
+                            let changed = guard.model_filename != filename;
+                            guard.model_filename = filename.clone();
+                            guard.latencies.clear();
+                            changed
+                        };
+                        self.persist_current_prefs();
+                        if need_restart {
+                            let _ = self.stop().await;
+                        }
                         self.finish_after_verified(st.len(), st.len()).await;
                         return Ok(());
                     }
@@ -2099,8 +2718,37 @@ impl LocalEngineManager {
                 }
             }
 
-            // HTTP Range 断点续传下载
-            self.download_with_retry(&asset_url, &part_path, expected_bytes).await?;
+            // HTTP Range 断点续传下载（支持主源失败时自动切换备用镜像）
+            let mut last_dl_err = String::new();
+            let mut downloaded_ok = false;
+            for (idx, url) in candidate_urls.iter().enumerate() {
+                match self.download_with_retry(url, &part_path, expected_bytes).await {
+                    Ok(()) => {
+                        downloaded_ok = true;
+                        break;
+                    }
+                    Err(err) => {
+                        if self.cancel_flag.load(Ordering::SeqCst) || err == "cancelled" {
+                            return Err("cancelled".to_string());
+                        }
+                        last_dl_err = err;
+                        if idx + 1 < candidate_urls.len() {
+                            self.update_deploy(|d| {
+                                d.stage = "downloading".to_string();
+                                d.speed_bps = 0;
+                                d.detail = format!("主下载源异常，正在切换第 {} 路备用镜像…", idx + 2);
+                            });
+                        }
+                    }
+                }
+            }
+            if !downloaded_ok {
+                return Err(if last_dl_err.is_empty() {
+                    "模型下载失败".to_string()
+                } else {
+                    last_dl_err
+                });
+            }
 
             if self.cancel_flag.load(Ordering::SeqCst) {
                 return Err("cancelled".to_string());
@@ -2147,6 +2795,12 @@ impl LocalEngineManager {
                 let _ = fs::remove_file(&target_path);
             }
             fs::rename(&part_path, &target_path).map_err(|e| format!("重命名模型文件失败: {e}"))?;
+            {
+                let mut guard = self.inner.lock_unpoison();
+                guard.model_filename = filename.clone();
+                guard.latencies.clear();
+            }
+            self.persist_current_prefs();
 
             self.finish_after_verified(part_size, if expected_bytes > 0 { expected_bytes } else { part_size }).await;
             Ok(())
@@ -2219,18 +2873,46 @@ impl LocalEngineManager {
         }
     }
 
-    pub async fn remove_model(&self) -> LocalEngineStatus {
+    pub async fn remove_model(&self, target_filename: Option<&str>) -> LocalEngineStatus {
         let _ = self.cancel_deploy();
-        let _ = self.stop().await;
-        let target_path = self.get_model_path(None);
+        let active_name = self.inner.lock_unpoison().model_filename.clone();
+        let resolved_name = target_filename
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                let base = Path::new(raw)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(raw);
+                if base.to_ascii_lowercase().ends_with(".gguf") {
+                    base.to_string()
+                } else {
+                    format!("{base}.gguf")
+                }
+            })
+            .unwrap_or_else(|| active_name.clone());
+
+        let removing_active = resolved_name.eq_ignore_ascii_case(&active_name);
+        if removing_active {
+            let _ = self.stop().await;
+        }
+        let target_path = self.get_model_path(Some(&resolved_name));
         let part_path = PathBuf::from(format!("{}.part", target_path.to_string_lossy()));
         let _ = fs::remove_file(&target_path);
         let _ = fs::remove_file(&part_path);
         {
             let mut guard = self.inner.lock_unpoison();
-            guard.latencies.clear();
+            if removing_active {
+                let remaining = scan_installed_models(&self.models_dir);
+                guard.model_filename = remaining
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| DEFAULT_MODEL_FILENAME.to_string());
+                guard.latencies.clear();
+            }
             guard.deploy = DeployProgress::default();
         }
+        self.persist_current_prefs();
         self.get_status().await
     }
 
@@ -2322,6 +3004,50 @@ impl LocalEngineManager {
         Ok((sanitize_local_translation(raw_content), min_lp, mean_lp))
     }
 
+    /// 使用 TranslateGemma-4B v4 官方模板调用 `/completion` 并回传 logprob
+    async fn request_translategemma_completion(
+        &self,
+        prompt: &str,
+        max_tokens: usize,
+        temp: f64,
+    ) -> Result<(String, f64, f64), (u16, &'static str)> {
+        let payload = serde_json::json!({
+            "prompt": prompt,
+            "n_predict": max_tokens,
+            "temperature": temp,
+            "top_p": 1.0,
+            "repeat_penalty": 1.08,
+            "repeat_last_n": 32,
+            "n_probs": 1,
+            "cache_prompt": true,
+            "stop": ["<end_of_turn>", "<eos>", "\n"]
+        });
+
+        let res = self
+            .http
+            .post(format!("http://127.0.0.1:{}/completion", self.port))
+            .timeout(Duration::from_secs(15))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    (504, "local_engine_timeout")
+                } else {
+                    (504, "local_engine_error")
+                }
+            })?;
+
+        if !res.status().is_success() {
+            return Err((502, "local_engine_http_error"));
+        }
+
+        let parsed: serde_json::Value = res.json().await.map_err(|_| (502, "local_engine_error"))?;
+        let raw_content = parsed["content"].as_str().unwrap_or("");
+        let (min_lp, mean_lp) = extract_completion_logprobs(&parsed);
+        Ok((sanitize_local_translation(raw_content), min_lp, mean_lp))
+    }
+
     pub async fn translate_local(
         &self,
         text: &str,
@@ -2333,7 +3059,45 @@ impl LocalEngineManager {
             return Err((400, "empty_text"));
         }
         if !self.is_server_healthy(750).await {
-            return Err((503, "local_engine_not_running"));
+            // 若配置了空闲自动释放且模型与引擎已就绪，则收到翻译请求时无感自动热唤醒
+            let can_auto_wake = {
+                let guard = self.inner.lock_unpoison();
+                guard.idle_unload_minutes > 0
+                    && self.get_model_path(Some(&guard.model_filename)).is_file()
+                    && find_llama_server(&self.data_dir).is_some()
+            };
+            if can_auto_wake {
+                if self.start().await.is_err() || !self.is_server_healthy(750).await {
+                    return Err((503, "local_engine_not_running"));
+                }
+            } else {
+                return Err((503, "local_engine_not_running"));
+            }
+        }
+
+        let active_filename = {
+            let mut guard = self.inner.lock_unpoison();
+            guard.last_used_at = Instant::now();
+            guard.model_filename.clone()
+        };
+        let is_tg4b = is_translategemma_model(&active_filename);
+        let is_v6 = is_v6_model(&active_filename);
+
+        // 1. 剥离并暂存 Rust 富文本颜色前缀（如 c:9258e279|...）
+        let (color_prefix, body_no_color) = strip_rust_color_prefix(clean);
+        if body_no_color.is_empty() {
+            return Ok(LocalTranslateData {
+                ok: true,
+                source_text: clean.to_string(),
+                translated_text: clean.to_string(),
+                source_lang: "auto".to_string(),
+                target_lang: target_lang.to_string(),
+                route: "passthrough".to_string(),
+                latency_ms: 1,
+                p_cloud: 0.0,
+                fallback_used: false,
+                protected_entities: Vec::new(),
+            });
         }
 
         let preserve_entities = options.preserve_entities.unwrap_or(true);
@@ -2343,22 +3107,25 @@ impl LocalEngineManager {
             .filter(|t| t.is_finite())
             .unwrap_or(0.0)
             .clamp(0.0, 0.7);
-        // 低于等于 0.15（含前端默认 0.1）统一走 0.0 贪心解码以对齐 SFT+DPO 验收配置
+        // 低于等于 0.15（含前端默认 0.1）统一走 0.0 贪心解码以对齐微调验收配置
         let decode_temp = if raw_temp <= 0.15 { 0.0 } else { raw_temp };
+
+        // 2. 修复西里尔键盘视觉谐音地图坐标（如 аеб -> AE6）
+        let normalized_body = normalize_cyrillic_grid_homoglyphs(body_no_color);
 
         let explicit_source = options
             .source_lang
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "auto");
-        let detected = detect_source_lang(clean);
+        let detected = detect_source_lang(&normalized_body);
         let effective_source = explicit_source.or_else(|| if detected != "auto" { Some(detected) } else { None });
         let src_short = normalize_short_lang(effective_source.unwrap_or(detected));
         let tgt_short = normalize_short_lang(target_lang);
 
-        let compressed = compress_repeats(clean);
+        let compressed = compress_repeats(&normalized_body);
         let input_for_model = if compressed.is_empty() {
-            clean.to_string()
+            normalized_body
         } else {
             compressed
         };
@@ -2380,7 +3147,43 @@ impl LocalEngineManager {
         }
 
         let t0 = Instant::now();
-        let (mut translated, mut p_cloud) = if matches!(tgt_short, "zh" | "en" | "ru") {
+        let (mut translated, mut p_cloud) = if is_tg4b {
+            // v6 权重已内化 180 条 Rust 术语与 GRPO 规则，仅在用户配置了自定义词表时注入 [术语]
+            let hits = if matches!(tgt_short, "zh" | "en" | "ru") {
+                match_rust_glossary(
+                    &input_for_model,
+                    src_short,
+                    tgt_short,
+                    options.custom_glossary.as_deref(),
+                    if is_v6 { false } else { rust_slang },
+                    4,
+                )
+            } else {
+                Vec::new()
+            };
+            let prompt_tg = format_translategemma_prompt(
+                src_short,
+                target_lang,
+                &input_for_model,
+                &hits,
+                &protected_players,
+                options.context.as_deref().unwrap_or(&[]),
+            );
+            let n_predict = (input_for_model.chars().count() * 3 + 24).clamp(48, 160);
+            let (out, min_lp, mean_lp) = self
+                .request_translategemma_completion(&prompt_tg, n_predict, decode_temp)
+                .await?;
+            let score = compute_router_p_cloud(
+                &input_for_model,
+                &out,
+                src_short,
+                target_lang,
+                min_lp,
+                mean_lp,
+                &protected_players,
+            );
+            (out, score)
+        } else if matches!(tgt_short, "zh" | "en" | "ru") {
             let hits = match_rust_glossary(
                 &input_for_model,
                 src_short,
@@ -2419,20 +3222,41 @@ impl LocalEngineManager {
             (out, 0.95)
         };
 
-        // 若仍出现原文原样复读或残留源语言，用极简零干扰 Chat 指令兜底重试一次
+        // 若仍出现原文原样复读或残留源语言，用极简零干扰指令兜底重试一次
         if translation_looks_untranslated(&input_for_model, &translated, target_lang) {
-            let target_name = lang_label(target_lang);
-            let retry_sys = format!(
-                "Translate the user's text into {target_name}. Output ONLY the {target_name} translation."
-            );
-            if let Ok(retried) = self
-                .request_local_completion(&retry_sys, &input_for_model, 0.0)
-                .await
-            {
-                if !retried.is_empty()
-                    && !translation_looks_untranslated(&input_for_model, &retried, target_lang)
+            if is_tg4b {
+                let retry_prompt = format_translategemma_prompt(
+                    src_short,
+                    target_lang,
+                    &input_for_model,
+                    &[],
+                    &[],
+                    &[],
+                );
+                if let Ok((retried, _, _)) = self
+                    .request_translategemma_completion(&retry_prompt, 128, 0.0)
+                    .await
                 {
-                    translated = retried;
+                    if !retried.is_empty()
+                        && !translation_looks_untranslated(&input_for_model, &retried, target_lang)
+                    {
+                        translated = retried;
+                    }
+                }
+            } else {
+                let target_name = lang_label(target_lang);
+                let retry_sys = format!(
+                    "Translate the user's text into {target_name}. Output ONLY the {target_name} translation."
+                );
+                if let Ok(retried) = self
+                    .request_local_completion(&retry_sys, &input_for_model, 0.0)
+                    .await
+                {
+                    if !retried.is_empty()
+                        && !translation_looks_untranslated(&input_for_model, &retried, target_lang)
+                    {
+                        translated = retried;
+                    }
                 }
             }
             if translation_looks_untranslated(&input_for_model, &translated, target_lang) {
@@ -2447,19 +3271,40 @@ impl LocalEngineManager {
 
         {
             let mut guard = self.inner.lock_unpoison();
+            guard.last_used_at = Instant::now();
             guard.latencies.push_back(latency_ms);
             if guard.latencies.len() > 50 {
                 guard.latencies.pop_front();
             }
         }
 
+        let final_translated = if color_prefix.is_empty() {
+            translated
+        } else {
+            format!("{color_prefix}{translated}")
+        };
+
+        let route_name = if is_v6 {
+            if active_filename.to_ascii_lowercase().contains("28l")
+                || active_filename.to_ascii_lowercase().contains("half")
+            {
+                "local_v6_half"
+            } else {
+                "local_v6_pro"
+            }
+        } else if is_tg4b {
+            "local_v4_tg4b"
+        } else {
+            "local_v3"
+        };
+
         Ok(LocalTranslateData {
             ok: true,
             source_text: clean.to_string(),
-            translated_text: translated,
+            translated_text: final_translated,
             source_lang: explicit_source.unwrap_or(detected).to_string(),
             target_lang: target_lang.to_string(),
-            route: "local_v3".to_string(),
+            route: route_name.to_string(),
             latency_ms,
             p_cloud,
             fallback_used: false,
@@ -2911,18 +3756,84 @@ mod tests {
         assert_eq!(init.compute_mode, "gpu");
         assert_eq!(init.active_device, "idle");
 
-        let cpu_st = mgr.set_compute_mode("cpu").await.unwrap();
-        assert_eq!(cpu_st.compute_mode, "cpu");
+        let cpu_st = mgr.set_compute_mode("balanced", Some(5)).await.unwrap();
+        assert_eq!(cpu_st.compute_mode, "balanced");
+        assert_eq!(cpu_st.idle_unload_minutes, 5);
         assert_eq!(cpu_st.active_device, "idle");
         assert!(tmp.join("engine-prefs.json").is_file());
 
-        // 重建实例应从 engine-prefs.json 恢复 cpu 模式
+        // 重建实例应从 engine-prefs.json 恢复 balanced 模式与 5 分钟空闲释放
         let mgr2 = super::LocalEngineManager::with_data_dir_and_port(client, tmp.clone(), closed_port);
         let reloaded = mgr2.get_status().await;
-        assert_eq!(reloaded.compute_mode, "cpu");
+        assert_eq!(reloaded.compute_mode, "balanced");
+        assert_eq!(reloaded.idle_unload_minutes, 5);
         assert_eq!(reloaded.active_device, "idle");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn translategemma_prompt_context_gating_and_compute_modes_work() {
+        assert_eq!(super::normalize_compute_mode("balanced"), "balanced");
+        assert_eq!(super::normalize_compute_mode("igpu"), "igpu");
+        assert_eq!(super::normalize_compute_mode("cpu"), "cpu");
+        assert_eq!(super::normalize_compute_mode("unknown"), "gpu");
+
+        assert!(super::is_translategemma_model("scrapbox-mt-v4-tg4b-q4_k_m.gguf"));
+        assert!(super::is_translategemma_model("scrapbox-mt-v6-pro-tg4b-q4_k_m.gguf"));
+        assert!(super::is_translategemma_model("scrapbox-mt-v6-half-28l-1_59g-iq4_xs.gguf"));
+        assert!(super::is_translategemma_model("scrapbox-mt-v6-half-28l-1_45g-iq3_m.gguf"));
+        assert!(!super::is_translategemma_model("scrapbox-mt-v3-q5_k_m.gguf"));
+
+        assert_eq!(
+            super::strip_rust_color_prefix("c:9258e279|апачи"),
+            ("c:9258e279|", "апачи")
+        );
+        assert_eq!(
+            super::strip_rust_color_prefix("hello world"),
+            ("", "hello world")
+        );
+        assert_eq!(
+            super::normalize_cyrillic_grid_homoglyphs("враги в аеб на базе"),
+            "враги в AE6 на базе"
+        );
+        assert_eq!(
+            super::normalize_cyrillic_grid_homoglyphs("привет команда идем на м14"),
+            "привет команда идем на M14"
+        );
+        assert_eq!(
+            super::normalize_cyrillic_grid_homoglyphs("где шкаф"),
+            "где шкаф"
+        );
+
+        assert!(super::tg_needs_recent_context("they want use"));
+        assert!(super::tg_needs_recent_context("u2"));
+        assert!(!super::tg_needs_recent_context("need 4 hv rockets at M14 large oil rig"));
+
+        let prompt_ctx = super::format_translategemma_prompt(
+            "en",
+            "zh-CN",
+            "they want use",
+            &[("fob".to_string(), "前线据点".to_string())],
+            &["Kestrel".to_string()],
+            &["先别发".to_string(), "my team asked for mini".to_string()],
+        );
+        assert!(prompt_ctx.starts_with("<start_of_turn>user\nYou are a professional English (en) to Chinese (zh-Hans) translator."));
+        assert!(prompt_ctx.contains("[锁定] Kestrel"));
+        assert!(prompt_ctx.contains("[术语] fob=前线据点"));
+        assert!(prompt_ctx.contains("[上文] 先别发 | my team asked for mini"));
+        assert!(prompt_ctx.contains("[原文] they want use<end_of_turn>\n<start_of_turn>model\n"));
+
+        // 完整自足长句不应注入无关 [上文]
+        let prompt_no_ctx = super::format_translategemma_prompt(
+            "en",
+            "zh-CN",
+            "doorcampers outside main gate with db",
+            &[],
+            &[],
+            &["buy more pumpkins".to_string()],
+        );
+        assert!(!prompt_no_ctx.contains("[上文]"));
     }
 
     #[test]

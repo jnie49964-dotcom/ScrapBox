@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   clearVault,
   connectRustPlus,
   disconnectRustPlus,
   getRustGameStatus,
+  getRustPlusArchive,
   getRustPushStatus,
   getVaultStatus,
   isDesktopApp,
@@ -23,9 +24,19 @@ import {
 } from '../api';
 import { formatClock, isDaytime, minutesToSwitch } from '../format';
 import type { I18nKey } from '../i18n';
-import type { CloseAction, GameWatchStatus, PushListenStatus, RustPlusState, SavedRustServer, Settings, VaultStatus } from '../types';
+import { loadSteamNameCache } from '../store';
+import type {
+  CloseAction,
+  GameWatchStatus,
+  PushListenStatus,
+  RustPlusArchiveRecord,
+  RustPlusState,
+  SavedRustServer,
+  Settings,
+  VaultStatus,
+} from '../types';
 import { Icon } from './Icon';
-import { PairCardArt, PairingBannerArt, SkylineArt, TopoMapArt } from './RustArt';
+import { PairCardArt, PairingBannerArt } from './RustArt';
 import { Segmented } from './Segmented';
 
 type Notify = (msg: string, kind?: 'info' | 'success' | 'warn') => void;
@@ -34,10 +45,12 @@ interface RustPlusViewProps {
   active?: boolean;
   settings: Settings;
   rustplus: RustPlusState;
+  minimapEnabled?: boolean;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   onUpdateSettings: (patch: Partial<Settings>) => void;
   onRustPlusChange: (next: RustPlusState) => void;
   onLookupMember: (steamId: string) => void;
+  onOpenMinimap?: () => void;
   onNotify: Notify;
 }
 
@@ -80,24 +93,54 @@ function formatLastConnected(ts?: number): string {
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function formatRelativeShort(tsMs: number): string {
+  const sec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (sec < 45) return '刚刚';
+  if (sec < 3600) return `${Math.floor(sec / 60)}m 前`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h 前`;
+  return `${Math.floor(sec / 86400)}d 前`;
+}
+
+function formatWipeAge(wipeSec?: number): string | null {
+  if (!wipeSec || !Number.isFinite(wipeSec) || wipeSec <= 0) return null;
+  const hrs = Math.max(1, Math.floor((Date.now() / 1000 - wipeSec) / 3600));
+  if (hrs >= 48) {
+    const days = Math.floor(hrs / 24);
+    const rem = hrs % 24;
+    return rem > 0 ? `开档 ${days}天${rem}h` : `开档 ${days}天`;
+  }
+  return `开档 ${hrs}h`;
+}
+
+function getSkyPhase(rp: RustPlusState): 'day' | 'dusk' | 'night' {
+  const t = rp.gameTime;
+  const sr = rp.sunrise;
+  const ss = rp.sunset;
+  if (Math.abs(t - sr) <= 0.85 || Math.abs(t - ss) <= 0.95) return 'dusk';
+  return isDaytime(rp) ? 'day' : 'night';
+}
+
 export function RustPlusView(props: RustPlusViewProps) {
-  const { active = true, rustplus, t, onRustPlusChange, onNotify } = props;
+  const { active = true, rustplus, minimapEnabled = false, t, onRustPlusChange, onOpenMinimap, onNotify } = props;
   const [vault, setVault] = useState<VaultStatus | null>(null);
   const [gameStatus, setGameStatus] = useState<GameWatchStatus | null>(null);
   const [pushStatus, setPushStatus] = useState<PushListenStatus | null>(null);
+  const [archiveFeed, setArchiveFeed] = useState<RustPlusArchiveRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [watchBusy, setWatchBusy] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [switchKey, setSwitchKey] = useState<string | null>(null);
   const [removingKey, setRemovingKey] = useState<string | null>(null);
+  const [showServersDrawer, setShowServersDrawer] = useState(false);
   const [showPair, setShowPair] = useState(false);
   const prevConnectedRef = useRef(rustplus.connected);
   const pushMutationSeqRef = useRef(0);
 
-  // 从未连接变为已连接（如插件后台配对或进服自动重连）时自动收起配对卡片
+  // 从未连接变为已连接（如插件后台配对或进服自动重连）时自动收起配对卡片与切服抽屉
   useEffect(() => {
     if (!prevConnectedRef.current && rustplus.connected) {
       setShowPair(false);
+      setShowServersDrawer(false);
     }
     prevConnectedRef.current = rustplus.connected;
   }, [rustplus.connected]);
@@ -107,12 +150,14 @@ export function RustPlusView(props: RustPlusViewProps) {
     getVaultStatus().then(setVault).catch(() => {});
   }, [rustplus.connected]);
 
-  // 仅在 Rust+ 页面处于当前标签页且窗口可见时每 3 秒轮询游戏进程/日志侦测与原生配对监听状态
+  // 仅在 Rust+ 页面处于当前标签页且窗口可见时轮询游戏侦测、原生配对监听与近期战局动态
   useEffect(() => {
     if (!active) return;
     let disposed = false;
+    let tickCount = 0;
     const poll = (force = false) => {
       if (!force && document.hidden) return;
+      tickCount += 1;
       getRustGameStatus()
         .then((next) => {
           if (!disposed) setGameStatus(next);
@@ -126,6 +171,13 @@ export function RustPlusView(props: RustPlusViewProps) {
           }
         })
         .catch(() => {});
+      if (force || tickCount % 3 === 0) {
+        getRustPlusArchive()
+          .then((arc) => {
+            if (!disposed) setArchiveFeed(arc.recent || []);
+          })
+          .catch(() => {});
+      }
     };
     poll(true);
     const timer = window.setInterval(() => poll(false), 3000);
@@ -295,70 +347,220 @@ export function RustPlusView(props: RustPlusViewProps) {
       : 0;
   const recentPaired = lastPairedMs > 0 && Date.now() - lastPairedMs <= 5 * 60 * 1000;
   const showPushBar = Boolean(pushStatus && (!connected || showPair || pushStatus.status === 'error' || recentPaired));
+  const skyPhase = getSkyPhase(rustplus);
+  const wipeLabel = formatWipeAge(rustplus.wipeTime);
+
+  // 判断当前侦测到的游戏服务器是否需要一键切换
+  const inServer = Boolean(gameStatus?.rustRunning && gameStatus?.inServer);
+  const matchedSaved = vault?.savedServers?.find((s) => s.key === gameStatus?.matchedServerKey);
+  const alreadyConnectedToMatched =
+    connected &&
+    Boolean(gameStatus?.matchedServerKey) &&
+    ((Boolean(gameStatus?.matchedServerName) && rustplus.serverName === gameStatus?.matchedServerName) ||
+      (Boolean(matchedSaved?.name) && rustplus.serverName === matchedSaved?.name) ||
+      (Boolean(vault?.host) && Boolean(gameStatus?.serverIp) && vault?.host === gameStatus?.serverIp));
+  const needsMatchedSwitch = inServer && Boolean(gameStatus?.matchedServerKey) && !alreadyConnectedToMatched;
+
+  const watchShortText = inServer
+    ? needsMatchedSwitch
+      ? `侦测到老服：${gameStatus?.matchedServerName || gameStatus?.serverName || gameStatus?.serverIp}`
+      : `已接入游戏服：${gameStatus?.serverName || rustplus.serverName || gameStatus?.serverIp}`
+    : gameStatus?.rustRunning
+      ? 'Rust 已启动 · 大厅待命'
+      : '游戏侦测待命';
 
   return (
-    <div class="page page-scroll">
-      <header class="page-head">
-        <div>
-          <h1 class="head-with-icon">
-            {t('rp.title')}
-            {modeTag && <span class="tag">{MODE_LABEL[modeTag] || modeTag}</span>}
-            {connected && rustplus.viaGateway && <span class="tag tag-ok">云端加速</span>}
-            {vault?.tokenExpiryState === 'warn' && <span class="tag tag-warn">AuthToken 即将过期</span>}
-            {vault?.tokenExpiryState === 'expired' && <span class="tag tag-warn">AuthToken 已过期</span>}
-          </h1>
-          <p class="head-status">
-            <span class={`dot ${connected ? 'is-on' : ''}`} aria-hidden="true" />
-            {connected
-              ? rustplus.serverName || t('rp.connected')
-              : vault?.hasRustCredentials
-                ? t('rp.disconnectedSaved', { id: vault.maskedSteamId })
-                : t('rp.disconnectedEmpty')}
-          </p>
-        </div>
-        <div class="row-actions">
-          {connected && (
-            <button type="button" class="btn btn-ghost" disabled={busy} onClick={refreshNow}>
-              <Icon name="refresh" size={15} />
-              {t('rp.refresh')}
-            </button>
-          )}
-          {connected && !showPair && (
-            <button type="button" class="btn btn-ghost" onClick={() => setShowPair(true)}>
-              <Icon name="swap" size={15} />
-              {t('rp.switchServer')}
-            </button>
-          )}
-          {(connected || vault?.hasRustCredentials) && (
-            <button type="button" class={`btn ${connected ? 'btn-ghost' : 'btn-primary'}`} disabled={busy} onClick={toggle}>
-              {busy ? (
-                <span class="spinner" />
-              ) : (
-                <>
-                  <Icon name={connected ? 'close' : 'wifi'} size={15} />
-                  {connected ? t('rp.disconnect') : t('rp.connectServer')}
-                </>
-              )}
-            </button>
-          )}
-        </div>
-      </header>
+    <div class="page page-scroll rp-page">
+      {connected ? (
+        /* ============ 已连接：主视觉指挥台横幅（融合服务器信息、控制与侦测状态） ============ */
+        <section class={`rp-cmd-hero is-${skyPhase} view-in`}>
+          <div class="rp-cmd-top">
+            <div class="rp-cmd-title-col">
+              <div class="rp-cmd-eyebrow">
+                <span class="rp-live-dot" aria-hidden="true" />
+                <span>RUST+ LIVE</span>
+                {modeTag && <span class="rp-pill-subtle">{MODE_LABEL[modeTag] || modeTag}</span>}
+                {rustplus.viaGateway && <span class="rp-pill-ok">云端加速</span>}
+                {vault?.tokenExpiryState === 'warn' && <span class="tag tag-warn">AuthToken 即将过期</span>}
+                {vault?.tokenExpiryState === 'expired' && <span class="tag tag-warn">AuthToken 已过期</span>}
+              </div>
+              <h1 class="rp-cmd-server" title={rustplus.serverName || t('rp.connected')}>
+                {rustplus.serverName || t('rp.connected')}
+              </h1>
+            </div>
 
-      {gameStatus && (
-        <GameWatchBar
-          gameStatus={gameStatus}
-          connected={connected}
-          rustplus={rustplus}
-          vault={vault}
-          watchBusy={watchBusy}
-          switching={Boolean(switchKey)}
-          onToggleAutoConnect={handleToggleAutoConnect}
-          onSwitchMatched={() => {
-            if (gameStatus.matchedServerKey) {
-              void handleSwitchServer(gameStatus.matchedServerKey, gameStatus.matchedServerName);
-            }
-          }}
-        />
+            <div class="rp-cmd-actions">
+              {onOpenMinimap && (
+                <button
+                  type="button"
+                  class={`btn btn-sm ${minimapEnabled ? 'btn-track-active' : 'btn-ghost'}`}
+                  onClick={onOpenMinimap}
+                  title="打开小地图设置（支持 F7 一键开关）"
+                >
+                  <Icon name="map" size={14} />
+                  <span>小地图</span>
+                  {minimapEnabled && <span class="rp-action-badge">ON</span>}
+                </button>
+              )}
+              <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={refreshNow} title={t('rp.refresh')}>
+                <Icon name="refresh" size={14} class={busy ? 'is-spin-icon' : ''} />
+                <span>{t('rp.refresh')}</span>
+              </button>
+              <button
+                type="button"
+                class={`btn btn-sm ${showServersDrawer || showPair ? 'btn-track-active' : 'btn-ghost'}`}
+                onClick={() => {
+                  if (savedServers.length > 0) {
+                    setShowServersDrawer((v) => !v);
+                    if (showServersDrawer) setShowPair(false);
+                  } else {
+                    setShowPair((v) => !v);
+                  }
+                }}
+              >
+                <Icon name="swap" size={14} />
+                <span>{t('rp.switchServer')}</span>
+                {savedServers.length > 1 && <span class="rp-action-badge mono-num">{savedServers.length}</span>}
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm rp-btn-disconnect"
+                disabled={busy}
+                onClick={toggle}
+                title={t('rp.disconnect')}
+              >
+                {busy ? <span class="spinner" /> : <Icon name="close" size={14} />}
+                <span>{t('rp.disconnect')}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="rp-cmd-meta">
+            <div class="rp-cmd-facts">
+              {rustplus.mapSize > 0 && (
+                <span class="rp-fact-chip">
+                  <Icon name="map" size={12} />
+                  {rustplus.mapSize} m
+                </span>
+              )}
+              {wipeLabel && (
+                <span class="rp-fact-chip">
+                  <Icon name="clock" size={12} />
+                  {wipeLabel}
+                </span>
+              )}
+              {rustplus.clanName && (
+                <span class="rp-fact-chip is-accent">
+                  <Icon name="shield" size={12} />
+                  {rustplus.clanName}
+                  {rustplus.clanMemberCount ? ` · ${rustplus.clanMemberCount}人` : ''}
+                </span>
+              )}
+              {rustplus.seed != null && (
+                <span class="rp-fact-chip mono-num">
+                  <Icon name="hash" size={12} />
+                  {rustplus.seed}
+                </span>
+              )}
+            </div>
+
+            {gameStatus && (
+              <div class="rp-cmd-watch">
+                <span class={`rp-watch-mini ${inServer ? 'is-live' : gameStatus.rustRunning ? 'is-lobby' : 'is-idle'}`}>
+                  <span class="rp-watch-mini-dot" aria-hidden="true" />
+                  <span>{watchShortText}</span>
+                </span>
+                {needsMatchedSwitch && (
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-xs"
+                    disabled={Boolean(switchKey)}
+                    onClick={() => {
+                      if (gameStatus.matchedServerKey) {
+                        void handleSwitchServer(gameStatus.matchedServerKey, gameStatus.matchedServerName);
+                      }
+                    }}
+                  >
+                    {switchKey ? <span class="spinner" /> : <Icon name="wifi" size={12} />}
+                    一键切服
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={gameStatus.autoConnectEnabled}
+                  class={`rp-switch-pill rp-switch-compact ${gameStatus.autoConnectEnabled ? 'is-on' : ''}`}
+                  disabled={watchBusy}
+                  onClick={handleToggleAutoConnect}
+                >
+                  <span>进老服自动重连</span>
+                  <span class="rp-switch-track" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        /* ============ 未连接：保留清晰页头与独立游戏侦测条 ============ */
+        <>
+          <header class="page-head">
+            <div>
+              <h1 class="head-with-icon">
+                {t('rp.title')}
+                {modeTag && <span class="tag">{MODE_LABEL[modeTag] || modeTag}</span>}
+                {vault?.tokenExpiryState === 'warn' && <span class="tag tag-warn">AuthToken 即将过期</span>}
+                {vault?.tokenExpiryState === 'expired' && <span class="tag tag-warn">AuthToken 已过期</span>}
+              </h1>
+              <p class="head-status">
+                <span class="dot" aria-hidden="true" />
+                {vault?.hasRustCredentials
+                  ? t('rp.disconnectedSaved', { id: vault.maskedSteamId })
+                  : t('rp.disconnectedEmpty')}
+              </p>
+            </div>
+            <div class="row-actions">
+              {onOpenMinimap && (
+                <button
+                  type="button"
+                  class={`btn btn-sm ${minimapEnabled ? 'btn-track-active' : 'btn-ghost'}`}
+                  onClick={onOpenMinimap}
+                >
+                  <Icon name="map" size={14} />
+                  <span>小地图</span>
+                </button>
+              )}
+              {vault?.hasRustCredentials && (
+                <button type="button" class="btn btn-primary" disabled={busy} onClick={toggle}>
+                  {busy ? (
+                    <span class="spinner" />
+                  ) : (
+                    <>
+                      <Icon name="wifi" size={15} />
+                      {t('rp.connectServer')}
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </header>
+
+          {gameStatus && (
+            <GameWatchBar
+              gameStatus={gameStatus}
+              connected={connected}
+              rustplus={rustplus}
+              vault={vault}
+              watchBusy={watchBusy}
+              switching={Boolean(switchKey)}
+              onToggleAutoConnect={handleToggleAutoConnect}
+              onSwitchMatched={() => {
+                if (gameStatus.matchedServerKey) {
+                  void handleSwitchServer(gameStatus.matchedServerKey, gameStatus.matchedServerName);
+                }
+              }}
+            />
+          )}
+        </>
       )}
 
       {showPushBar && pushStatus && (
@@ -387,6 +589,28 @@ export function RustPlusView(props: RustPlusViewProps) {
         </div>
       )}
 
+      {/* 已连接时：点击顶栏「换服务器」平滑展开多服记忆抽屉，不占首页视觉面积 */}
+      {connected && showServersDrawer && (
+        <SavedServersCard
+          servers={savedServers}
+          connected={connected}
+          rustplus={rustplus}
+          vault={vault}
+          gameStatus={gameStatus}
+          busy={busy}
+          switchKey={switchKey}
+          removingKey={removingKey}
+          t={t}
+          onSwitch={handleSwitchServer}
+          onRemove={handleRemoveSavedServer}
+          onOpenPairNew={() => setShowPair((v) => !v)}
+          onCloseDrawer={() => {
+            setShowServersDrawer(false);
+            setShowPair(false);
+          }}
+        />
+      )}
+
       {!connected && savedServers.length > 0 && (
         <SavedServersCard
           servers={savedServers}
@@ -408,29 +632,16 @@ export function RustPlusView(props: RustPlusViewProps) {
           {...props}
           vault={vault}
           intro={!connected}
-          onDone={() => setShowPair(false)}
+          onDone={() => {
+            setShowPair(false);
+            setShowServersDrawer(false);
+          }}
           onVault={setVault}
           onCancel={connected ? () => setShowPair(false) : undefined}
         />
       )}
 
-      {connected && <Dashboard {...props} />}
-
-      {connected && savedServers.length > 0 && (
-        <SavedServersCard
-          servers={savedServers}
-          connected={connected}
-          rustplus={rustplus}
-          vault={vault}
-          gameStatus={gameStatus}
-          busy={busy}
-          switchKey={switchKey}
-          removingKey={removingKey}
-          t={t}
-          onSwitch={handleSwitchServer}
-          onRemove={handleRemoveSavedServer}
-        />
-      )}
+      {connected && <Dashboard {...props} archiveFeed={archiveFeed} />}
 
       <Advanced {...props} vault={vault} onVault={setVault} pushMode={pushStatus?.mode || 'auto'} />
     </div>
@@ -628,6 +839,8 @@ function SavedServersCard({
   t,
   onSwitch,
   onRemove,
+  onOpenPairNew,
+  onCloseDrawer,
 }: {
   servers: SavedRustServer[];
   connected: boolean;
@@ -640,6 +853,8 @@ function SavedServersCard({
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   onSwitch: (key: string, label?: string) => Promise<void>;
   onRemove: (srv: SavedRustServer) => Promise<void>;
+  onOpenPairNew?: () => void;
+  onCloseDrawer?: () => void;
 }) {
   const isCurrentServer = (srv: SavedRustServer): boolean => {
     if (!connected) return false;
@@ -655,11 +870,28 @@ function SavedServersCard({
   return (
     <section class="card rp-saved-card view-in">
       <header class="card-head">
-        <h3 class="head-with-icon">
-          <Icon name="server" size={15} />
-          {t('rp.savedTitle')}
-        </h3>
-        <span class="muted">{t('rp.savedSubtitle', { count: servers.length })}</span>
+        <div>
+          <h3 class="head-with-icon">
+            <Icon name="server" size={15} />
+            {t('rp.savedTitle')}
+          </h3>
+          <span class="muted">{t('rp.savedSubtitle', { count: servers.length })}</span>
+        </div>
+        {(onOpenPairNew || onCloseDrawer) && (
+          <div class="row-actions">
+            {onOpenPairNew && (
+              <button type="button" class="btn btn-primary btn-xs" onClick={onOpenPairNew}>
+                <Icon name="plus" size={12} />
+                配对新服务器
+              </button>
+            )}
+            {onCloseDrawer && (
+              <button type="button" class="icon-btn" aria-label="收起" onClick={onCloseDrawer}>
+                <Icon name="close" size={14} />
+              </button>
+            )}
+          </div>
+        )}
       </header>
       <div class="rp-saved-grid">
         {servers.map((srv) => {
@@ -711,177 +943,334 @@ function SavedServersCard({
   );
 }
 
-/* ---------------- 已连接：服务器看板 ---------------- */
+/* ---------------- 已连接：Bento 战术指挥看板 ---------------- */
 
-function Dashboard({ rustplus, t, onLookupMember }: RustPlusViewProps) {
+const FEED_BADGE: Record<string, { label: string; tone: 'bad' | 'ok' | 'warn' | 'info' }> = {
+  death: { label: '死亡', tone: 'bad' },
+  respawn: { label: '重生', tone: 'ok' },
+  online: { label: '上线', tone: 'ok' },
+  offline: { label: '离线', tone: 'info' },
+  event: { label: '刷点', tone: 'warn' },
+};
+
+function Dashboard({
+  rustplus,
+  t,
+  onLookupMember,
+  archiveFeed,
+}: RustPlusViewProps & { archiveFeed: RustPlusArchiveRecord[] }) {
   const day = isDaytime(rustplus);
-  const pct = (h: number) => `${(h / 24) * 100}%`;
-  const fill = Math.min(100, (rustplus.players / Math.max(1, rustplus.maxPlayers)) * 100);
-  const online = rustplus.members.filter((m) => m.isOnline).length;
-  // 按在线优先、队长优先、存活优先排序，紧凑网格一屏概览
-  const sortedMembers = [...rustplus.members].sort((a, b) => {
-    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
-    if (a.isLeader !== b.isLeader) return a.isLeader ? -1 : 1;
-    if (a.isAlive !== b.isAlive) return a.isAlive ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
+  const phase = getSkyPhase(rustplus);
+  const pct = (h: number) => `${Math.max(0, Math.min(100, (h / 24) * 100))}%`;
+  const fill = Math.min(100, Math.round((rustplus.players / Math.max(1, rustplus.maxPlayers)) * 100));
+  const onlineTeam = rustplus.members.filter((m) => m.isOnline).length;
+  const clanMembers = rustplus.clanMembers ?? [];
+  const hasClan = clanMembers.length > 0;
+  const onlineClan = clanMembers.filter((m) => m.isOnline).length;
+  const [rosterTab, setRosterTab] = useState<'team' | 'clan'>('team');
+  const [nameCache] = useState<Record<string, string>>(() => loadSteamNameCache());
+
+  useEffect(() => {
+    if (!hasClan && rosterTab === 'clan') setRosterTab('team');
+  }, [hasClan, rosterTab]);
+
+  // 按在线优先、队长优先、存活优先排序
+  const sortedMembers = useMemo(() => {
+    return [...rustplus.members].sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      if (a.isLeader !== b.isLeader) return a.isLeader ? -1 : 1;
+      if (a.isAlive !== b.isAlive) return a.isAlive ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [rustplus.members]);
+
+  // 提炼近期高价值战局动态（队友死亡、重生、上下线、地图事件）
+  const tacticalFeed = useMemo(() => {
+    return archiveFeed
+      .filter((r) => r.kind === 'death' || r.kind === 'respawn' || r.kind === 'event' || r.kind === 'online' || r.kind === 'offline')
+      .slice(0, 7);
+  }, [archiveFeed]);
+
+  const phaseLabel = phase === 'dusk' ? (day ? '黄昏 / 黎明' : '拂晓 / 入夜') : day ? '白天' : '黑夜';
 
   return (
-    <div class="dash view-in">
-      <div class="grid-2">
-        <section class="card clock-card art-card">
-          <SkylineArt day={day} />
-          <div class="art-fg">
-            <div class="card-kicker">
+    <div class="dash rp-bento view-in">
+      {/* Row 1：60 / 40 非对称核心态势区 */}
+      <div class="rp-bento-top">
+        {/* 左主区：昼夜天穹时间轴（动态氛围微光 + 极简数字排版） */}
+        <section class={`card rp-sky-card is-${phase}`}>
+          <div class="rp-sky-head">
+            <span class="rp-kicker">
               <Icon name="clock" size={13} />
-              <span>游戏时间</span>
-            </div>
-            <div class="clock-row">
-              <span class="clock">{formatClock(rustplus.gameTime)}</span>
-              <span class={`phase ${day ? 'is-day' : 'is-night'}`}>
-                <Icon name={day ? 'sun' : 'moon'} size={15} />
-                {day ? '白天' : '黑夜'}
+              昼夜节律
+            </span>
+            <div class="rp-sky-badges">
+              <span class="rp-sky-meta mono-num">一天 {Math.round(rustplus.dayLengthMinutes)} 分钟</span>
+              <span class={`rp-phase-pill is-${phase}`}>
+                <Icon name={day ? 'sun' : 'moon'} size={13} />
+                {phaseLabel}
               </span>
             </div>
-            <p class="clock-hint">
-              还有 <b>{minutesToSwitch(rustplus)}</b> 分钟{day ? '入夜' : '天亮'}
-            </p>
-            <div class="daybar" aria-hidden="true">
-              <span class="daybar-day" style={`left:${pct(rustplus.sunrise)};width:${pct(rustplus.sunset - rustplus.sunrise)}`} />
-              <span class="daybar-now" style={`left:${pct(rustplus.gameTime)}`} />
+          </div>
+
+          <div class="rp-sky-main">
+            <div class="rp-sky-clock mono-num">{formatClock(rustplus.gameTime)}</div>
+            <div class="rp-sky-sub">
+              <p class="rp-sky-countdown">
+                还有 <b>{minutesToSwitch(rustplus)}</b> 分钟{day ? '入夜' : '天亮'}
+              </p>
+              <div class="rp-sky-sun-row mono-num">
+                <span>
+                  <Icon name="sunrise" size={12} />
+                  日出 {formatClock(rustplus.sunrise)}
+                </span>
+                <span class="rp-sep">·</span>
+                <span>
+                  <Icon name="moon" size={12} />
+                  日落 {formatClock(rustplus.sunset)}
+                </span>
+              </div>
             </div>
-            <div class="daybar-ticks" aria-hidden="true">
-              <span>0</span>
-              <span>6</span>
-              <span>12</span>
-              <span>18</span>
-              <span>24</span>
+          </div>
+
+          <div class="rp-sky-bar-wrap">
+            <div class="rp-sky-bar" aria-hidden="true">
+              <span
+                class="rp-sky-day-span"
+                style={`left:${pct(rustplus.sunrise)};width:${pct(Math.max(1, rustplus.sunset - rustplus.sunrise))}`}
+              />
+              <span class={`rp-sky-orb is-${phase}`} style={`left:${pct(rustplus.gameTime)}`} />
+            </div>
+            <div class="rp-sky-ticks mono-num" aria-hidden="true">
+              <span>00:00</span>
+              <span>06:00</span>
+              <span>12:00</span>
+              <span>18:00</span>
+              <span>24:00</span>
             </div>
           </div>
         </section>
 
-        <section class="card server-card art-card">
-          <TopoMapArt />
-          <div class="art-fg server-fg">
-            <div class="card-kicker">
-              <Icon name="users" size={13} />
-              <span>服务器人数</span>
-            </div>
-            <div class="server-big">
-              <span class="kpi-value">
-                {rustplus.players}
-                <small>/ {rustplus.maxPlayers}</small>
+        {/* 右副区：在线态势 + 实时地图事件（零杂乱背景纹理） */}
+        <section class="card rp-status-card">
+          <div class="rp-pop-block">
+            <div class="rp-sky-head">
+              <span class="rp-kicker">
+                <Icon name="users" size={13} />
+                服务器在线
               </span>
-              {rustplus.queued > 0 && <span class="tag tag-warn">{rustplus.queued} 人排队</span>}
+              <div class="rp-sky-badges">
+                {rustplus.queued > 0 && <span class="tag tag-warn">{rustplus.queued} 人排队</span>}
+                <span class="rp-sky-meta mono-num">{fill}%</span>
+              </div>
             </div>
-            <div class="meter" aria-hidden="true">
+
+            <div class="rp-pop-num-row">
+              <span class="rp-pop-big mono-num">{rustplus.players}</span>
+              <span class="rp-pop-max mono-num">/ {rustplus.maxPlayers}</span>
+            </div>
+
+            <div class="rp-pop-meter" aria-hidden="true">
               <span style={`width:${fill}%`} />
             </div>
-            <div class="server-facts">
-              <div>
-                <span class="fact-head">
-                  <Icon name="map" size={12} />
-                  地图
-                </span>
-                <b>{rustplus.mapSize ? `${rustplus.mapSize} m` : '—'}</b>
-              </div>
-              <div>
-                <span class="fact-head">
-                  <Icon name="compass" size={12} />
-                  一天时长
-                </span>
-                <b>{Math.round(rustplus.dayLengthMinutes)} 分钟</b>
-              </div>
-              <div>
-                <span class="fact-head">
-                  <Icon name="sunrise" size={12} />
-                  日出 / 日落
-                </span>
-                <b>
-                  {formatClock(rustplus.sunrise)} / {formatClock(rustplus.sunset)}
-                </b>
-              </div>
+          </div>
+
+          <div class="rp-events-block">
+            <div class="rp-events-head">
+              <span class="rp-kicker">
+                <Icon name="activity" size={13} />
+                地图实时动态
+              </span>
+              {rustplus.activeEvents && rustplus.activeEvents.length > 0 && (
+                <span class="rp-event-count mono-num">{rustplus.activeEvents.length} 个刷点</span>
+              )}
             </div>
+
+            {rustplus.activeEvents && rustplus.activeEvents.length > 0 ? (
+              <div class="rp-event-pills">
+                {rustplus.activeEvents.map((ev, idx) => (
+                  <span key={`${ev.kind}-${ev.grid}-${idx}`} class="rp-live-event">
+                    <span class="rp-live-event-dot" aria-hidden="true" />
+                    <span class="rp-live-event-label">{ev.label}</span>
+                    <b class="mono-num">{ev.grid}</b>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p class="rp-events-calm">海域平稳 · 暂无货船 / 武直 / 密码箱刷点</p>
+            )}
           </div>
         </section>
       </div>
 
-      {rustplus.activeEvents && rustplus.activeEvents.length > 0 && (
-        <section class="card">
-          <div class="rp-events" style="border-top:0;padding-top:0">
-            <span class="rp-events-label">
-              <Icon name="activity" size={13} />
-              当前地图事件
-            </span>
-            {rustplus.activeEvents.map((ev, idx) => (
-              <span key={`${ev.kind}-${ev.grid}-${idx}`} class="rp-event-chip">
-                <Icon name="radio" size={12} />
-                {ev.label} · <b>{ev.grid}</b>
+      {/* Row 2：无套娃队伍/战队名册 + 近期战局动态 */}
+      <div class="rp-bento-main">
+        <section class="card rp-roster-panel">
+          <header class="card-head rp-roster-head">
+            <div class="roster-title-wrap">
+              <h3 class="head-with-icon">
+                <Icon name={rosterTab === 'clan' ? 'shield' : 'users'} size={15} />
+                {rosterTab === 'clan' ? rustplus.clanName || '战队' : t('rp.teamTitle')}
+              </h3>
+              <span class="roster-count mono-num">
+                {rosterTab === 'clan'
+                  ? `${onlineClan}/${clanMembers.length} 在线`
+                  : `${onlineTeam}/${rustplus.members.length} 在线`}
               </span>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <section class="card">
-        <header class="card-head">
-          <h3 class="head-with-icon">
-            <Icon name="users" size={15} />
-            {t('rp.teamTitle')}
-          </h3>
-          <span class="muted">
-            {rustplus.members.length > 0
-              ? t('rp.teamSummary', { online, total: rustplus.members.length })
-              : t('rp.teamEmptyShort')}
-          </span>
-        </header>
-        {sortedMembers.length > 0 ? (
-          <ul class="team-grid">
-            {sortedMembers.map((m) => {
-              const state = !m.isOnline ? 'offline' : m.isAlive ? 'alive' : 'down';
-              return (
-                <li key={m.steamId}>
+            </div>
+            <div class="rp-roster-right">
+              {hasClan && (
+                <div class="seg roster-seg" role="tablist">
                   <button
                     type="button"
-                    class={`team-card is-${state}`}
-                    title={m.name}
-                    onClick={() => onLookupMember(m.steamId)}
+                    role="tab"
+                    aria-selected={rosterTab === 'team'}
+                    class={`seg-item ${rosterTab === 'team' ? 'is-active' : ''}`}
+                    onClick={() => setRosterTab('team')}
                   >
-                    <span class="squad-dot" aria-hidden="true" />
-                    <span class="team-card-name" title={m.name}>
-                      {m.name}
-                    </span>
-                    {m.isLeader && (
-                      <span class="leader">
-                        <Icon name="crown" size={10} />
-                        {t('rp.leader')}
-                      </span>
-                    )}
-                    <span class="team-card-right">
-                      {state === 'alive' ? (
-                        <span class="team-card-hp" title={`HP ${m.hp}`}>
-                          <span class="hp">
-                            <span style={`width:${m.hp}%`} />
-                          </span>
-                          <span class="hp-num">{m.hp}</span>
-                        </span>
-                      ) : (
-                        <span class="team-state">
-                          {state === 'down' && <Icon name="skull" size={12} />}
-                          {state === 'down' ? t('rp.down') : t('rp.offline')}
-                        </span>
-                      )}
-                      <span class="grid-tag">{m.grid}</span>
-                    </span>
+                    队伍 {rustplus.members.length}
                   </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p class="muted empty-text">{t('rp.teamEmptyDetail')}</p>
-        )}
-      </section>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={rosterTab === 'clan'}
+                    class={`seg-item ${rosterTab === 'clan' ? 'is-active' : ''}`}
+                    onClick={() => setRosterTab('clan')}
+                  >
+                    战队 {clanMembers.length}
+                  </button>
+                </div>
+              )}
+              <span class="muted rp-roster-hint">点击查资料</span>
+            </div>
+          </header>
+
+          {rosterTab === 'team' ? (
+            sortedMembers.length > 0 ? (
+              <ul class="rp-clean-roster">
+                {sortedMembers.map((m) => {
+                  const state = !m.isOnline ? 'offline' : m.isAlive ? 'alive' : 'down';
+                  return (
+                    <li key={m.steamId}>
+                      <button
+                        type="button"
+                        class={`rp-member-row is-${state}`}
+                        onClick={() => onLookupMember(m.steamId)}
+                      >
+                        <span class={`rp-m-dot is-${state}`} aria-hidden="true" />
+                        <span class="rp-m-name" title={m.name}>
+                          {m.name}
+                        </span>
+                        {m.isLeader && (
+                          <span class="rp-m-role">
+                            <Icon name="crown" size={10} />
+                            {t('rp.leader')}
+                          </span>
+                        )}
+                        <span class="rp-m-right">
+                          {state === 'alive' ? (
+                            <span class="rp-m-hp" title={`HP ${m.hp}`}>
+                              <span class="rp-m-hp-bar">
+                                <span style={`width:${m.hp}%`} />
+                              </span>
+                              <span class="mono-num">{m.hp}</span>
+                            </span>
+                          ) : (
+                            <span class={`rp-m-state is-${state}`}>
+                              {state === 'down' ? t('rp.down') : t('rp.offline')}
+                            </span>
+                          )}
+                          <span class="rp-m-grid mono-num">{m.grid}</span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p class="muted empty-text">{t('rp.teamEmptyDetail')}</p>
+            )
+          ) : (
+            <ul class="rp-clean-roster rp-clean-roster-scroll">
+              {clanMembers.map((cm) => {
+                const displayName =
+                  cm.name && !/^Steam #\d+$/i.test(cm.name) ? cm.name : nameCache[cm.steamId] || cm.name;
+                return (
+                  <li key={cm.steamId}>
+                    <button
+                      type="button"
+                      class={`rp-member-row ${cm.isOnline ? 'is-alive' : 'is-offline'}`}
+                      onClick={() => onLookupMember(cm.steamId)}
+                    >
+                      <span class={`rp-m-dot ${cm.isOnline ? 'is-alive' : 'is-offline'}`} aria-hidden="true" />
+                      <span class="rp-m-name" title={displayName}>
+                        {displayName}
+                      </span>
+                      {cm.roleName && (
+                        <span class={`rp-m-role ${cm.rank <= 2 ? '' : 'is-muted'}`}>{cm.roleName}</span>
+                      )}
+                      <span class="rp-m-right">
+                        <span class={`rp-m-state ${cm.isOnline ? 'is-alive' : 'is-offline'}`}>
+                          {cm.isOnline ? '在线' : '离线'}
+                        </span>
+                        {cm.grid && <span class="rp-m-grid mono-num">{cm.grid}</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        {/* 右侧：近期战局动态（联动 Rust+ 本地档案） */}
+        <section class="card rp-feed-panel">
+          <header class="card-head">
+            <h3 class="head-with-icon">
+              <Icon name="radio" size={15} />
+              近期战局动态
+            </h3>
+            <span class="muted">自动归档</span>
+          </header>
+
+          {tacticalFeed.length > 0 ? (
+            <ul class="rp-feed-list">
+              {tacticalFeed.map((ev) => {
+                const meta = FEED_BADGE[ev.kind] ?? { label: ev.kind, tone: 'info' as const };
+                return (
+                  <li key={ev.id} class="rp-feed-item">
+                    <span class={`archive-kind-badge is-${meta.tone}`}>{meta.label}</span>
+                    <div class="rp-feed-body">
+                      <div class="rp-feed-top">
+                        {ev.steamId && ev.playerName ? (
+                          <button
+                            type="button"
+                            class="rp-feed-player"
+                            onClick={() => onLookupMember(ev.steamId!)}
+                          >
+                            {ev.playerName}
+                          </button>
+                        ) : (
+                          <span class="rp-feed-player">{ev.playerName || '服务器动态'}</span>
+                        )}
+                        {ev.grid && <span class="rp-m-grid mono-num">{ev.grid}</span>}
+                        <span class="rp-feed-time mono-num">{formatRelativeShort(ev.timestampMs)}</span>
+                      </div>
+                      {ev.detail && <p class="rp-feed-detail">{ev.detail}</p>}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <div class="rp-feed-empty">
+              <Icon name="activity" size={18} />
+              <p>实时监听中</p>
+              <small class="muted">队友死亡/重生坐标、上下线与地图刷点将自动记录并显示在这里</small>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

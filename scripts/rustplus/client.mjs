@@ -459,7 +459,7 @@ export class RustPlusManager {
           const x = Math.round(Number(m.x || 0));
           const y = Math.round(Number(m.y || 0));
           const isOnline = Boolean(m.isOnline);
-          const isAlive = m.isAlive !== undefined ? Boolean(m.isAlive) : true;
+          const isAlive = Boolean(m.isAlive);
           return {
             steamId: String(m.steamId || ''),
             name: String(m.name || '未知队友'),

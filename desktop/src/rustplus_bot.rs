@@ -1,7 +1,8 @@
 use crate::local_engine::{
     detect_source_lang, resolve_default_data_dir, translation_looks_untranslated, TranslateOptions,
 };
-use crate::rustplus::{grid_ref, RustMemberItem, RustPlusManager, RustPlusState};
+use crate::owner_handoff::OwnerHandoffManager;
+use crate::rustplus::{grid_detail, grid_ref, RustMemberItem, RustPlusManager, RustPlusState};
 use crate::rustplus_proto::AppMarker;
 use crate::translator::{is_skippable_noise, TranslatorService, UnifiedTranslateRequest};
 use crate::MutexExt;
@@ -516,12 +517,53 @@ pub fn lookup_catalog_item(item_id: i32) -> Option<&'static RustItemCatalogEntry
     ITEM_CATALOG.iter().find(|entry| entry.item_id == item_id)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BroadcastLang {
+    Zh,
+    En,
+    Bilingual,
+}
+
+impl BroadcastLang {
+    pub fn from_config(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "en" | "english" => Self::En,
+            "zh+en" | "zh_en" | "bilingual" | "both" => Self::Bilingual,
+            _ => Self::Zh,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zh => "zh",
+            Self::En => "en",
+            Self::Bilingual => "zh+en",
+        }
+    }
+}
+
 pub fn item_display_name(item_id: i32, is_bp: bool) -> String {
-    let base = lookup_catalog_item(item_id)
-        .map(|entry| entry.name_zh.to_string())
-        .unwrap_or_else(|| format!("物品#{item_id}"));
+    item_display_name_lang(item_id, is_bp, BroadcastLang::Zh)
+}
+
+pub fn item_display_name_lang(item_id: i32, is_bp: bool, lang: BroadcastLang) -> String {
+    let base = match lookup_catalog_item(item_id) {
+        Some(entry) => match lang {
+            BroadcastLang::Zh => entry.name_zh.to_string(),
+            BroadcastLang::En => entry.name_en.to_string(),
+            BroadcastLang::Bilingual => format!("{}/{}", entry.name_zh, entry.name_en),
+        },
+        None => match lang {
+            BroadcastLang::Zh => format!("物品#{item_id}"),
+            BroadcastLang::En => format!("Item#{item_id}"),
+            BroadcastLang::Bilingual => format!("物品/Item#{item_id}"),
+        },
+    };
     if is_bp {
-        format!("{base}(蓝图)")
+        match lang {
+            BroadcastLang::Zh => format!("{base}(蓝图)"),
+            BroadcastLang::En | BroadcastLang::Bilingual => format!("{base}(BP)"),
+        }
     } else {
         base
     }
@@ -562,6 +604,9 @@ fn default_true() -> bool {
 fn default_channel() -> String {
     "team".to_string()
 }
+fn default_broadcast_lang() -> String {
+    "zh+en".to_string()
+}
 fn default_cmd_prefix() -> String {
     "!".to_string()
 }
@@ -579,6 +624,9 @@ fn default_events_alias() -> String {
 }
 fn default_team_alias() -> String {
     "team".to_string()
+}
+fn default_afk_alias() -> String {
+    "gj".to_string()
 }
 fn default_shop_alias() -> String {
     "shop".to_string()
@@ -622,6 +670,10 @@ pub struct BotCommandSettings {
     #[serde(default = "default_team_alias")]
     pub team_alias: String,
     #[serde(default = "default_true")]
+    pub afk_enabled: bool,
+    #[serde(default = "default_afk_alias")]
+    pub afk_alias: String,
+    #[serde(default = "default_true")]
     pub shop_enabled: bool,
     #[serde(default = "default_shop_alias")]
     pub shop_alias: String,
@@ -646,6 +698,8 @@ impl Default for BotCommandSettings {
             events_alias: default_events_alias(),
             team_enabled: true,
             team_alias: default_team_alias(),
+            afk_enabled: true,
+            afk_alias: default_afk_alias(),
             shop_enabled: true,
             shop_alias: default_shop_alias(),
             translate_enabled: true,
@@ -755,6 +809,8 @@ pub struct BotConfig {
     pub enabled: bool,
     #[serde(default = "default_channel")]
     pub channel: String,
+    #[serde(default = "default_broadcast_lang")]
+    pub broadcast_lang: String,
     #[serde(default = "default_cmd_prefix")]
     pub command_prefix: String,
     #[serde(default = "default_msg_prefix")]
@@ -776,6 +832,7 @@ impl Default for BotConfig {
         Self {
             enabled: true,
             channel: default_channel(),
+            broadcast_lang: default_broadcast_lang(),
             command_prefix: default_cmd_prefix(),
             message_prefix: default_msg_prefix(),
             commands: BotCommandSettings::default(),
@@ -808,6 +865,9 @@ impl BotConfig {
             "team" | "clan" | "auto" => self.channel.trim().to_ascii_lowercase(),
             _ => "team".to_string(),
         };
+        self.broadcast_lang = BroadcastLang::from_config(&self.broadcast_lang)
+            .as_str()
+            .to_string();
         let cp: String = self
             .command_prefix
             .trim()
@@ -828,6 +888,7 @@ impl BotConfig {
         self.commands.time_alias = clean_alias(&self.commands.time_alias, "time");
         self.commands.events_alias = clean_alias(&self.commands.events_alias, "events");
         self.commands.team_alias = clean_alias(&self.commands.team_alias, "team");
+        self.commands.afk_alias = clean_alias(&self.commands.afk_alias, "gj");
         self.commands.shop_alias = clean_alias(&self.commands.shop_alias, "shop");
         self.commands.translate_alias = clean_alias(&self.commands.translate_alias, "fy");
         self.commands.help_alias = clean_alias(&self.commands.help_alias, "help");
@@ -939,8 +1000,21 @@ struct MemberTrack {
     is_alive: bool,
     x: i64,
     y: i64,
+    death_time: u32,
+    spawn_time: u32,
     last_move_ms: u64,
     afk_notified: bool,
+    last_death_pos: Option<(i64, i64)>,
+    last_death_alert_ms: u64,
+    last_alerted_death_time: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct AfkMemberInfo {
+    pub steam_id: String,
+    pub name: String,
+    pub grid: String,
+    pub idle_minutes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -958,6 +1032,7 @@ enum ParsedCommand<'a> {
     Time,
     Events,
     Team,
+    Afk,
     Shop(&'a str),
     Translate(&'a str),
     Help,
@@ -991,6 +1066,7 @@ pub struct RustPlusBot {
     inner: Arc<Mutex<BotRuntimeState>>,
     translate_sem: Arc<tokio::sync::Semaphore>,
     send_gate: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
+    owner_handoff: Arc<Mutex<Option<OwnerHandoffManager>>>,
 }
 
 impl RustPlusBot {
@@ -1035,7 +1111,76 @@ impl RustPlusBot {
             })),
             translate_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             send_gate: Arc::new(tokio::sync::Mutex::new(None)),
+            owner_handoff: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_owner_handoff(&self, mgr: OwnerHandoffManager) {
+        *self.owner_handoff.lock_unpoison() = Some(mgr);
+    }
+
+    pub fn push_system_log(&self, text: &str) {
+        let mut st = self.inner.lock_unpoison();
+        Self::push_log_locked(&mut st, "info", "system", "主从接管", text);
+    }
+
+    fn notify_owner_handoff(&self) {
+        if let Some(mgr) = self.owner_handoff.lock_unpoison().clone() {
+            mgr.notify_state_changed();
+        }
+    }
+
+    /// 解析主从接管态：(生效配置, 是否允许本机发信, 是否强制纯本地模型翻译)
+    fn resolve_handoff_effective(&self, base: &BotConfig) -> (BotConfig, bool, bool) {
+        let mgr_opt = self.owner_handoff.lock_unpoison().clone();
+        let Some(mgr) = mgr_opt else {
+            return (base.clone(), true, false);
+        };
+        if !mgr.is_configured() {
+            return (base.clone(), true, false);
+        }
+        let Some(lease) = mgr.active_lease() else {
+            // 已配置私有主从接管但当前未持有租约（如本地模型未开或服务端未授权）：静默热备，禁止双发
+            return (base.clone(), false, false);
+        };
+        let mut eff = base.clone();
+        eff.enabled = true;
+        eff.chat_translate.enabled = true;
+        if let Some(ch) = lease.synced.channel.as_deref() {
+            if matches!(ch, "team" | "clan" | "auto") {
+                eff.channel = ch.to_string();
+            }
+        }
+        if let Some(lang) = lease.synced.broadcast_lang.as_deref() {
+            if matches!(lang, "zh" | "en" | "zh+en") {
+                eff.broadcast_lang = lang.to_string();
+            }
+        }
+        if let Some(cp) = lease.synced.command_prefix.as_deref() {
+            if !cp.trim().is_empty() {
+                eff.command_prefix = cp.trim().to_string();
+            }
+        }
+        if let Some(mp) = lease.synced.message_prefix {
+            eff.message_prefix = mp;
+        }
+        if let Some(rc) = lease.synced.chat_reply_channel.as_deref() {
+            if matches!(rc, "same" | "team" | "clan" | "auto") {
+                eff.chat_translate.reply_channel = rc.to_string();
+            }
+        }
+        if let Some(bi) = lease.synced.chat_bidirectional {
+            eff.chat_translate.bidirectional = bi;
+        }
+        if let Some(ig) = lease.synced.chat_ignore_self {
+            eff.chat_translate.ignore_self = ig;
+        }
+        if let Some(tl) = lease.synced.chat_target_lang.as_deref() {
+            if !tl.trim().is_empty() {
+                eff.chat_translate.target_lang = tl.trim().to_string();
+            }
+        }
+        (eff, true, lease.force_local_translate)
     }
 
     pub fn spawn_background(&self, rt: &tokio::runtime::Runtime, mut rx: mpsc::UnboundedReceiver<BotSignal>) {
@@ -1076,6 +1221,9 @@ impl RustPlusBot {
         let clean = raw.sanitize();
         self.persist_config(&clean);
         let mut st = self.inner.lock_unpoison();
+        if st.config.channel != clean.channel {
+            st.clan_unavailable = false;
+        }
         st.config = clean.clone();
         // 重新计算在售售卖机中的关注高亮状态
         for shop in &mut st.live_vending {
@@ -1229,11 +1377,14 @@ impl RustPlusBot {
             return Err("尚未连接 Rust+ 游戏服务器，请先在「Rust+」页完成连接".to_string());
         }
 
-        let (cfg, afk_names) = {
+        let now = now_ms();
+        let (cfg, afk_members, death_positions) = {
             let st = self.inner.lock_unpoison();
-            let afk = collect_afk_names(&st.prev_members);
-            (st.config.clone(), afk)
+            let afk = collect_afk_members(&st.prev_members, &rp, st.config.alerts.team_afk_minutes, now);
+            let deaths = collect_death_positions(&st.prev_members);
+            (st.config.clone(), afk, deaths)
         };
+        let lang = BroadcastLang::from_config(&cfg.broadcast_lang);
 
         let target_channel = channel_override
             .map(str::trim)
@@ -1242,10 +1393,11 @@ impl RustPlusBot {
             .to_string();
 
         let body = match kind.trim() {
-            "server" => format_server_summary(&rp),
-            "time" => format_time_summary(&rp),
-            "events" => format_events_summary(&rp),
-            "team" => format_team_summary(&rp, &afk_names),
+            "server" => format_server_summary(&rp, lang),
+            "time" => format_time_summary(&rp, lang),
+            "events" => format_events_summary(&rp, lang),
+            "team" => format_team_summary(&rp, &afk_members, &death_positions, lang),
+            "afk" => format_afk_summary(&rp, &afk_members, lang),
             "custom" => {
                 let msg = custom_message.unwrap_or("").trim();
                 if msg.is_empty() {
@@ -1253,7 +1405,7 @@ impl RustPlusBot {
                 }
                 msg.to_string()
             }
-            _ => format_server_summary(&rp),
+            _ => format_server_summary(&rp, lang),
         };
 
         let sent = self
@@ -1291,6 +1443,8 @@ impl RustPlusBot {
                     format!("已接入「{server_name}」，播报与指令监听已就绪")
                 };
                 Self::push_log_locked(&mut st, "info", "system", "系统", &label);
+                drop(st);
+                self.notify_owner_handoff();
             }
             BotSignal::Disconnected => {
                 let mut st = self.inner.lock_unpoison();
@@ -1305,6 +1459,8 @@ impl RustPlusBot {
                 st.clan_unavailable = false;
                 st.not_found_logged = false;
                 Self::push_log_locked(&mut st, "info", "system", "系统", "Rust+ 连接已断开，播报待机中");
+                drop(st);
+                self.notify_owner_handoff();
             }
             BotSignal::OutboundSent { channel, text } => {
                 let mut st = self.inner.lock_unpoison();
@@ -1312,33 +1468,45 @@ impl RustPlusBot {
                 Self::push_log_locked(&mut st, "out", &channel, "本机发送", &text);
             }
             BotSignal::TeamChanged { state } => {
+                let base_cfg = self.inner.lock_unpoison().config.clone();
+                let (eff_cfg, can_emit, _) = self.resolve_handoff_effective(&base_cfg);
                 let (channel, alerts) = {
                     let mut st = self.inner.lock_unpoison();
+                    let saved = std::mem::replace(&mut st.config, eff_cfg);
                     let out = diff_team_events(&mut st, &state, now_ms());
-                    (st.config.channel.clone(), out)
+                    let ch = st.config.channel.clone();
+                    st.config = saved;
+                    (ch, out)
                 };
-                self.dispatch_auto_alerts(&channel, alerts).await;
+                if can_emit {
+                    self.dispatch_auto_alerts(&channel, alerts).await;
+                }
             }
             BotSignal::SnapshotUpdated { state, markers } => {
+                let base_cfg = self.inner.lock_unpoison().config.clone();
+                let (eff_cfg, can_emit, _) = self.resolve_handoff_effective(&base_cfg);
                 let (channel, mut alerts) = {
                     let mut st = self.inner.lock_unpoison();
                     if state.clan_name.is_some() {
                         st.clan_unavailable = false;
                     }
+                    let saved = std::mem::replace(&mut st.config, eff_cfg);
                     let now = now_ms();
-                    let mut out = if let Some(mk) = markers.as_deref() {
-                        diff_marker_events(&mut st, &state, mk, now)
-                    } else {
-                        Vec::new()
-                    };
-                    let team_alerts = diff_team_events(&mut st, &state, now);
-                    out.extend(team_alerts);
-                    (st.config.channel.clone(), out)
+                    // 优先保留队友事件（如阵亡报点），避免被同帧大量售卖机/地图标记截断
+                    let mut out = diff_team_events(&mut st, &state, now);
+                    if let Some(mk) = markers.as_deref() {
+                        out.extend(diff_marker_events(&mut st, &state, mk, now));
+                    }
+                    let ch = st.config.channel.clone();
+                    st.config = saved;
+                    (ch, out)
                 };
                 if alerts.len() > 3 {
                     alerts.truncate(3);
                 }
-                self.dispatch_auto_alerts(&channel, alerts).await;
+                if can_emit {
+                    self.dispatch_auto_alerts(&channel, alerts).await;
+                }
             }
             BotSignal::ChatReceived {
                 channel,
@@ -1386,13 +1554,14 @@ impl RustPlusBot {
             return;
         }
 
-        let (cfg, is_self, live_vending, afk_names, recent_snapshot) = {
+        let now = now_ms();
+        let (cfg, is_self, live_vending, prev_members_snap, recent_snapshot) = {
             let mut st = self.inner.lock_unpoison();
             // 忽略接入服务器 15 秒以前的历史回放，同时容忍几分钟内的本地/游戏服时钟偏差
             if msg_time_sec > 0 && st.connected_at_sec > 0 && msg_time_sec + 15 < st.connected_at_sec {
                 return;
             }
-            if is_outbound_echo(&mut st, clean, now_ms()) {
+            if is_outbound_echo(&mut st, clean, now) {
                 return;
             }
             let display_sender = if sender_name.trim().is_empty() {
@@ -1407,10 +1576,24 @@ impl RustPlusBot {
                 st.config.clone(),
                 is_self,
                 st.live_vending.clone(),
-                collect_afk_names(&st.prev_members),
+                st.prev_members.clone(),
                 recent_snapshot,
             )
         };
+
+        let (cfg, can_emit, force_local_translate) = self.resolve_handoff_effective(&cfg);
+
+        // 若处于主从热备待命态（未持有租约），仍先更新 recent_chat 上下文窗口再静默退出，保证后续切入零断层
+        if !can_emit {
+            if parse_chat_command(clean, &cfg).is_none() && !is_skippable_noise(clean, false) {
+                let mut st = self.inner.lock_unpoison();
+                if st.recent_chat.len() >= 4 {
+                    st.recent_chat.pop_front();
+                }
+                st.recent_chat.push_back(clean.chars().take(100).collect());
+            }
+            return;
+        }
 
         if !cfg.enabled {
             return;
@@ -1430,18 +1613,29 @@ impl RustPlusBot {
                     let Ok(_permit) = bot.translate_sem.clone().acquire_owned().await else {
                         return;
                     };
-                    let reply_body = bot.run_inline_translate(&arg, &default_target).await;
+                    let reply_body = bot
+                        .run_inline_translate(&arg, &default_target, force_local_translate)
+                        .await;
                     let _ = bot.send_bot_text(&reply_channel, &reply_body, "out", "指令回复").await;
                 });
                 return;
             }
             let rp = self.rustplus.get_state();
+            let lang = BroadcastLang::from_config(&cfg.broadcast_lang);
+            let afk_members = collect_afk_members(
+                &prev_members_snap,
+                &rp,
+                cfg.alerts.team_afk_minutes,
+                now,
+            );
+            let death_positions = collect_death_positions(&prev_members_snap);
             let reply_body = match cmd {
-                ParsedCommand::Server => format_server_summary(&rp),
-                ParsedCommand::Time => format_time_summary(&rp),
-                ParsedCommand::Events => format_events_summary(&rp),
-                ParsedCommand::Team => format_team_summary(&rp, &afk_names),
-                ParsedCommand::Shop(query) => format_shop_search(&live_vending, query),
+                ParsedCommand::Server => format_server_summary(&rp, lang),
+                ParsedCommand::Time => format_time_summary(&rp, lang),
+                ParsedCommand::Events => format_events_summary(&rp, lang),
+                ParsedCommand::Team => format_team_summary(&rp, &afk_members, &death_positions, lang),
+                ParsedCommand::Afk => format_afk_summary(&rp, &afk_members, lang),
+                ParsedCommand::Shop(query) => format_shop_search(&live_vending, query, lang),
                 ParsedCommand::Help => format_help_summary(&cfg),
                 ParsedCommand::Translate(_) => unreachable!(),
             };
@@ -1524,7 +1718,11 @@ impl RustPlusBot {
                         text: clean_owned.clone(),
                         source_lang: source_opt,
                         target_lang: target.clone(),
-                        mode: None,
+                        mode: if force_local_translate {
+                            Some("local".to_string())
+                        } else {
+                            None
+                        },
                         ds_policy: None,
                         custom_policy: None,
                         bidirectional_zh_en: Some(false),
@@ -1542,7 +1740,12 @@ impl RustPlusBot {
         }
     }
 
-    async fn run_inline_translate(&self, raw_arg: &str, default_target: &str) -> String {
+    async fn run_inline_translate(
+        &self,
+        raw_arg: &str,
+        default_target: &str,
+        force_local_translate: bool,
+    ) -> String {
         let trimmed = raw_arg.trim();
         if trimmed.is_empty() {
             return "用法: fy [en/ru/zh/ja/ko] 要翻译的内容".to_string();
@@ -1590,7 +1793,11 @@ impl RustPlusBot {
                 text: text.to_string(),
                 source_lang: Some("auto".to_string()),
                 target_lang: target,
-                mode: None,
+                mode: if force_local_translate {
+                    Some("local".to_string())
+                } else {
+                    None
+                },
                 ds_policy: None,
                 custom_policy: None,
                 bidirectional_zh_en: Some(false),
@@ -1960,6 +2167,12 @@ fn parse_chat_command<'a>(message: &'a str, cfg: &BotConfig) -> Option<ParsedCom
     {
         return Some(ParsedCommand::Team);
     }
+    if cfg.commands.afk_enabled
+        && (head == cfg.commands.afk_alias
+            || matches!(head.as_str(), "gj" | "afk" | "挂机" | "online" | "zx" | "在线"))
+    {
+        return Some(ParsedCommand::Afk);
+    }
     if cfg.commands.shop_enabled
         && (head == cfg.commands.shop_alias
             || matches!(head.as_str(), "shop" | "smj" | "售卖机" | "商店"))
@@ -1991,7 +2204,7 @@ fn format_clock(hours: f32) -> String {
     format!("{h:02}:{m:02}")
 }
 
-fn day_phase_and_remaining(st: &RustPlusState) -> (&'static str, u32) {
+fn day_phase_and_remaining(st: &RustPlusState) -> (bool, u32) {
     let day_len = if st.day_length_minutes.is_finite() && st.day_length_minutes > 1.0 {
         st.day_length_minutes
     } else {
@@ -2007,83 +2220,298 @@ fn day_phase_and_remaining(st: &RustPlusState) -> (&'static str, u32) {
         24.0 - st.game_time + st.sunrise
     };
     let mins = (delta * per_hour).round().max(1.0) as u32;
-    (if is_day { "白天" } else { "黑夜" }, mins)
+    (is_day, mins)
 }
 
-pub fn format_server_summary(st: &RustPlusState) -> String {
-    let name: String = if st.server_name.trim().is_empty() {
-        "当前服务器".to_string()
+fn event_label_en(kind: &str, fallback_zh: &str) -> String {
+    match kind {
+        "cargo" => "Cargo".to_string(),
+        "heli" => "Heli".to_string(),
+        "ch47" => "CH47".to_string(),
+        "crate" => "Crate".to_string(),
+        "explosion" => "Boom".to_string(),
+        _ => fallback_zh.to_string(),
+    }
+}
+
+/// 格式化精确阵亡网格 + 格内九宫方位 + 世界坐标
+pub fn format_death_location(
+    x: i64,
+    y: i64,
+    fallback_grid: &str,
+    map_size: u32,
+    lang: BroadcastLang,
+) -> (String, String) {
+    let ws = if map_size > 0 { map_size } else { 4000 };
+    let has_coords = x != 0 || y != 0;
+    let (grid, sec_zh, sec_en) = if has_coords {
+        grid_detail(x as f64, y as f64, ws)
     } else {
-        st.server_name.trim().chars().take(28).collect()
+        let g = fallback_grid.trim();
+        (
+            if g.is_empty() || g == "—" {
+                "—".to_string()
+            } else {
+                g.to_string()
+            },
+            "",
+            "",
+        )
     };
-    let (phase, mins) = day_phase_and_remaining(st);
-    let next_label = if phase == "白天" { "天黑" } else { "天亮" };
-    let clock = format_clock(st.game_time);
-    let queue_part = if st.queued > 0 {
-        format!("(排队{})", st.queued)
+
+    if grid == "—" {
+        let zh = "[未知位置]".to_string();
+        let en = "[Unknown]".to_string();
+        return match lang {
+            BroadcastLang::Zh => (zh, en),
+            BroadcastLang::En => (en.clone(), en),
+            BroadcastLang::Bilingual => ("[未知/Unknown]".to_string(), en),
+        };
+    }
+
+    let coord_suffix = if has_coords {
+        format!("({x},{y})")
     } else {
         String::new()
     };
-    format!(
-        "{name} | 人数 {}/{}{} | 时间 {clock} {phase}({mins}m后{next_label})",
-        st.players, st.max_players, queue_part
-    )
-}
 
-pub fn format_time_summary(st: &RustPlusState) -> String {
-    let (phase, mins) = day_phase_and_remaining(st);
-    let next_label = if phase == "白天" { "天黑" } else { "天亮" };
-    format!(
-        "当前时间 {} ({phase}) · 约 {mins} 分钟后{next_label} (日出{} / 日落{})",
-        format_clock(st.game_time),
-        format_clock(st.sunrise),
-        format_clock(st.sunset)
-    )
-}
+    let zh_part = if sec_zh.is_empty() {
+        format!("[{grid}]{coord_suffix}")
+    } else {
+        format!("[{grid} {sec_zh}]{coord_suffix}")
+    };
+    let en_part = if sec_en.is_empty() {
+        format!("[{grid}]{coord_suffix}")
+    } else {
+        format!("[{grid} {sec_en}]{coord_suffix}")
+    };
+    let bi_part = if sec_zh.is_empty() {
+        format!("[{grid}]{coord_suffix}")
+    } else {
+        format!("[{grid} {sec_zh}/{sec_en}]{coord_suffix}")
+    };
 
-pub fn format_events_summary(st: &RustPlusState) -> String {
-    if st.active_events.is_empty() {
-        return "当前地图暂无活跃货船/武直/密码箱事件".to_string();
+    match lang {
+        BroadcastLang::Zh => (zh_part, en_part),
+        BroadcastLang::En => (en_part.clone(), en_part),
+        BroadcastLang::Bilingual => (bi_part, en_part),
     }
-    let parts: Vec<String> = st
-        .active_events
-        .iter()
-        .take(5)
-        .map(|ev| format!("{}[{}]", ev.label, ev.grid))
-        .collect();
-    format!("当前活跃事件: {}", parts.join(" · "))
 }
 
-fn collect_afk_names(prev_members: &HashMap<String, MemberTrack>) -> HashSet<String> {
-    prev_members
-        .values()
-        .filter(|m| m.afk_notified)
-        .map(|m| m.name.clone())
-        .collect()
+pub fn format_server_summary(st: &RustPlusState, lang: BroadcastLang) -> String {
+    let name: String = if st.server_name.trim().is_empty() {
+        match lang {
+            BroadcastLang::Zh => "当前服务器".to_string(),
+            BroadcastLang::En => "Server".to_string(),
+            BroadcastLang::Bilingual => "Server".to_string(),
+        }
+    } else {
+        st.server_name.trim().chars().take(24).collect()
+    };
+    let (is_day, mins) = day_phase_and_remaining(st);
+    let clock = format_clock(st.game_time);
+    match lang {
+        BroadcastLang::Zh => {
+            let phase = if is_day { "白天" } else { "黑夜" };
+            let next_label = if is_day { "天黑" } else { "天亮" };
+            let queue_part = if st.queued > 0 {
+                format!("(排队{})", st.queued)
+            } else {
+                String::new()
+            };
+            format!(
+                "{name} | 人数 {}/{}{} | 时间 {clock} {phase}({mins}m后{next_label})",
+                st.players, st.max_players, queue_part
+            )
+        }
+        BroadcastLang::En => {
+            let phase = if is_day { "Day" } else { "Night" };
+            let next_label = if is_day { "Night" } else { "Day" };
+            let queue_part = if st.queued > 0 {
+                format!("(Q:{})", st.queued)
+            } else {
+                String::new()
+            };
+            format!(
+                "{name} | Pop {}/{}{} | {clock} {phase}({mins}m to {next_label})",
+                st.players, st.max_players, queue_part
+            )
+        }
+        BroadcastLang::Bilingual => {
+            let phase = if is_day { "白天/Day" } else { "黑夜/Night" };
+            let next_label = if is_day { "天黑/Night" } else { "天亮/Day" };
+            let queue_part = if st.queued > 0 {
+                format!("(排队/Q:{})", st.queued)
+            } else {
+                String::new()
+            };
+            format!(
+                "{name} | 在线/Pop {}/{}{} | {clock} {phase}({mins}m->{next_label})",
+                st.players, st.max_players, queue_part
+            )
+        }
+    }
 }
 
-pub fn format_team_summary(st: &RustPlusState, afk_names: &HashSet<String>) -> String {
+pub fn format_time_summary(st: &RustPlusState, lang: BroadcastLang) -> String {
+    let (is_day, mins) = day_phase_and_remaining(st);
+    let clock = format_clock(st.game_time);
+    let rise = format_clock(st.sunrise);
+    let set = format_clock(st.sunset);
+    match lang {
+        BroadcastLang::Zh => {
+            let phase = if is_day { "白天" } else { "黑夜" };
+            let next_label = if is_day { "天黑" } else { "天亮" };
+            format!("当前时间 {clock} ({phase}) · 约 {mins} 分钟后{next_label} (日出{rise} / 日落{set})")
+        }
+        BroadcastLang::En => {
+            let phase = if is_day { "Day" } else { "Night" };
+            let next_label = if is_day { "Night" } else { "Day" };
+            format!("Time {clock} ({phase}) · ~{mins}m to {next_label} (Rise {rise} / Set {set})")
+        }
+        BroadcastLang::Bilingual => {
+            let phase = if is_day { "白天/Day" } else { "黑夜/Night" };
+            let next_label = if is_day { "天黑/Night" } else { "天亮/Day" };
+            format!("时间/Time {clock} ({phase}) · {mins}m后{next_label} (日出/Rise {rise} 日落/Set {set})")
+        }
+    }
+}
+
+pub fn format_events_summary(st: &RustPlusState, lang: BroadcastLang) -> String {
+    if st.active_events.is_empty() {
+        return match lang {
+            BroadcastLang::Zh => "当前地图暂无活跃货船/武直/密码箱事件".to_string(),
+            BroadcastLang::En => "No active Cargo/Heli/Crate events on map".to_string(),
+            BroadcastLang::Bilingual => "暂无活跃地图事件 | No active Cargo/Heli/Crate events".to_string(),
+        };
+    }
+    match lang {
+        BroadcastLang::Zh => {
+            let parts: Vec<String> = st
+                .active_events
+                .iter()
+                .take(5)
+                .map(|ev| format!("{}[{}]", ev.label, ev.grid))
+                .collect();
+            format!("当前活跃事件: {}", parts.join(" · "))
+        }
+        BroadcastLang::En => {
+            let parts: Vec<String> = st
+                .active_events
+                .iter()
+                .take(5)
+                .map(|ev| format!("{}[{}]", event_label_en(&ev.kind, &ev.label), ev.grid))
+                .collect();
+            format!("Active Events: {}", parts.join(" · "))
+        }
+        BroadcastLang::Bilingual => {
+            let parts: Vec<String> = st
+                .active_events
+                .iter()
+                .take(4)
+                .map(|ev| {
+                    format!(
+                        "{}/{}[{}]",
+                        ev.label,
+                        event_label_en(&ev.kind, &ev.label),
+                        ev.grid
+                    )
+                })
+                .collect();
+            format!("活跃事件/Events: {}", parts.join(" · "))
+        }
+    }
+}
+
+fn collect_afk_members(
+    prev_members: &HashMap<String, MemberTrack>,
+    rp: &RustPlusState,
+    afk_minutes_cfg: u32,
+    now: u64,
+) -> Vec<AfkMemberInfo> {
+    let afk_ms = u64::from(afk_minutes_cfg.max(1)) * 60_000;
+    let mut out = Vec::new();
+    for m in &rp.members {
+        if !m.is_online || !m.is_alive {
+            continue;
+        }
+        if let Some(tr) = prev_members.get(&m.steam_id) {
+            let idle_ms = now.saturating_sub(tr.last_move_ms);
+            if tr.afk_notified || idle_ms >= afk_ms {
+                let mins = (idle_ms / 60_000).max(u64::from(afk_minutes_cfg.max(1)));
+                out.push(AfkMemberInfo {
+                    steam_id: m.steam_id.clone(),
+                    name: m.name.clone(),
+                    grid: m.grid.clone(),
+                    idle_minutes: mins,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn collect_death_positions(prev_members: &HashMap<String, MemberTrack>) -> HashMap<String, (i64, i64)> {
+    let mut out = HashMap::new();
+    for (sid, tr) in prev_members {
+        if let Some(pos) = tr.last_death_pos {
+            out.insert(sid.clone(), pos);
+        }
+    }
+    out
+}
+
+pub fn format_team_summary(
+    st: &RustPlusState,
+    afk_members: &[AfkMemberInfo],
+    death_positions: &HashMap<String, (i64, i64)>,
+    lang: BroadcastLang,
+) -> String {
     if st.members.is_empty() {
-        return "当前未获取到队伍成员信息".to_string();
+        return match lang {
+            BroadcastLang::Zh => "当前未获取到队伍成员信息".to_string(),
+            BroadcastLang::En => "No team members available".to_string(),
+            BroadcastLang::Bilingual => "未获取到队伍信息 | No team data".to_string(),
+        };
     }
     let online: Vec<&RustMemberItem> = st.members.iter().filter(|m| m.is_online).collect();
     let dead: Vec<String> = online
         .iter()
         .filter(|m| !m.is_alive)
-        .map(|m| m.name.clone())
+        .map(|m| {
+            let (dx, dy) = if m.x != 0 || m.y != 0 {
+                (m.x, m.y)
+            } else {
+                death_positions.get(&m.steam_id).copied().unwrap_or((0, 0))
+            };
+            let (loc, _) = format_death_location(dx, dy, &m.grid, st.map_size, lang);
+            format!("{}{}", m.name, loc)
+        })
         .collect();
-    let afks: Vec<String> = online
+    let afks: Vec<String> = afk_members
         .iter()
-        .filter(|m| m.is_alive && afk_names.contains(&m.name))
-        .map(|m| format!("{}[{}]", m.name, m.grid))
+        .take(3)
+        .map(|a| format!("{}[{} {}m]", a.name, a.grid, a.idle_minutes))
         .collect();
 
-    let mut summary = format!("队伍 {}/{} 在线", online.len(), st.members.len());
+    let mut summary = match lang {
+        BroadcastLang::Zh => format!("队伍 {}/{} 在线", online.len(), st.members.len()),
+        BroadcastLang::En => format!("Team {}/{} Online", online.len(), st.members.len()),
+        BroadcastLang::Bilingual => format!("队伍/Team {}/{} 在线/Online", online.len(), st.members.len()),
+    };
     if !dead.is_empty() {
-        summary.push_str(&format!(" · 阵亡: {}", dead.join("/")));
+        match lang {
+            BroadcastLang::Zh => summary.push_str(&format!(" · 阵亡: {}", dead.join("/"))),
+            BroadcastLang::En => summary.push_str(&format!(" · Dead: {}", dead.join("/"))),
+            BroadcastLang::Bilingual => summary.push_str(&format!(" · 阵亡/Dead: {}", dead.join("/"))),
+        }
     }
     if !afks.is_empty() {
-        summary.push_str(&format!(" · 挂机: {}", afks.join("/")));
+        match lang {
+            BroadcastLang::Zh => summary.push_str(&format!(" · 挂机({}): {}", afk_members.len(), afks.join("/"))),
+            BroadcastLang::En => summary.push_str(&format!(" · AFK({}): {}", afk_members.len(), afks.join("/"))),
+            BroadcastLang::Bilingual => summary.push_str(&format!(" · 挂机/AFK({}): {}", afk_members.len(), afks.join("/"))),
+        }
     }
     if dead.is_empty() && afks.is_empty() {
         let spots: Vec<String> = online
@@ -2092,16 +2520,121 @@ pub fn format_team_summary(st: &RustPlusState, afk_names: &HashSet<String>) -> S
             .map(|m| format!("{}[{}]", m.name, m.grid))
             .collect();
         if !spots.is_empty() {
-            summary.push_str(&format!(" · 位置: {}", spots.join(" ")));
+            match lang {
+                BroadcastLang::Zh => summary.push_str(&format!(" · 位置: {}", spots.join(" "))),
+                BroadcastLang::En => summary.push_str(&format!(" · Pos: {}", spots.join(" "))),
+                BroadcastLang::Bilingual => summary.push_str(&format!(" · 位置/Pos: {}", spots.join(" "))),
+            }
         }
     }
     summary
 }
 
-pub fn format_shop_search(shops: &[VendingShopInfo], query: &str) -> String {
+/// `!gj` 在线玩家与挂机统计：输出战队/队伍当前在线人数、活跃人数、挂机人数与挂机名单
+pub fn format_afk_summary(
+    st: &RustPlusState,
+    afk_members: &[AfkMemberInfo],
+    lang: BroadcastLang,
+) -> String {
+    let team_total = st.members.len();
+    let team_online = st.members.iter().filter(|m| m.is_online).count();
+    let has_clan = !st.clan_members.is_empty();
+    let clan_total = st
+        .clan_members
+        .len()
+        .max(st.clan_member_count.unwrap_or(0));
+    let clan_online = st.clan_members.iter().filter(|c| c.is_online).count();
+
+    if team_total == 0 && !has_clan {
+        return match lang {
+            BroadcastLang::Zh => "当前未获取到战队或队伍在线信息".to_string(),
+            BroadcastLang::En => "No clan or team online data available".to_string(),
+            BroadcastLang::Bilingual => "未获取到战队/队伍数据 | No clan/team data".to_string(),
+        };
+    }
+
+    let afk_count = afk_members.len();
+    let active_count = team_online.saturating_sub(afk_count);
+    let afk_list: Vec<String> = afk_members
+        .iter()
+        .take(3)
+        .map(|a| format!("{}[{} {}m]", a.name, a.grid, a.idle_minutes))
+        .collect();
+    let clan_tag = st
+        .clan_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|t| format!("[{t}]"))
+        .unwrap_or_default();
+
+    let mut out = String::new();
+    if has_clan {
+        match lang {
+            BroadcastLang::Zh => {
+                out.push_str(&format!("战队{clan_tag}在线 {clan_online}/{clan_total}"));
+                if team_total > 0 {
+                    out.push_str(&format!(" | 队伍在线 {team_online}/{team_total}"));
+                }
+            }
+            BroadcastLang::En => {
+                out.push_str(&format!("Clan{clan_tag} Online {clan_online}/{clan_total}"));
+                if team_total > 0 {
+                    out.push_str(&format!(" | Team {team_online}/{team_total}"));
+                }
+            }
+            BroadcastLang::Bilingual => {
+                out.push_str(&format!("战队/Clan{clan_tag} {clan_online}/{clan_total}"));
+                if team_total > 0 {
+                    out.push_str(&format!(" | 队伍/Team {team_online}/{team_total}"));
+                }
+            }
+        }
+    } else {
+        match lang {
+            BroadcastLang::Zh => {
+                out.push_str(&format!("队伍在线 {team_online}/{team_total} · 活跃 {active_count}人"));
+            }
+            BroadcastLang::En => {
+                out.push_str(&format!("Team Online {team_online}/{team_total} · Active {active_count}"));
+            }
+            BroadcastLang::Bilingual => {
+                out.push_str(&format!("队伍/Team {team_online}/{team_total}在线(活跃/Act:{active_count})"));
+            }
+        }
+    }
+
+    if afk_count == 0 {
+        match lang {
+            BroadcastLang::Zh => out.push_str(" · 挂机 0人(全员活跃)"),
+            BroadcastLang::En => out.push_str(" · AFK 0 (All active)"),
+            BroadcastLang::Bilingual => out.push_str(" · 挂机/AFK 0"),
+        }
+    } else {
+        let extra = if afk_count > afk_list.len() {
+            format!(" +{}", afk_count - afk_list.len())
+        } else {
+            String::new()
+        };
+        match lang {
+            BroadcastLang::Zh => out.push_str(&format!(" · 挂机 {afk_count}人: {}{extra}", afk_list.join("/"))),
+            BroadcastLang::En => out.push_str(&format!(" · AFK {afk_count}: {}{extra}", afk_list.join("/"))),
+            BroadcastLang::Bilingual => {
+                out.push_str(&format!(" · 挂机/AFK {afk_count}: {}{extra}", afk_list.join("/")))
+            }
+        }
+    }
+    out
+}
+
+pub fn format_shop_search(shops: &[VendingShopInfo], query: &str, lang: BroadcastLang) -> String {
     let q = query.trim();
     if shops.is_empty() {
-        return "当前地图暂无售卖机数据，请稍候刷新".to_string();
+        return match lang {
+            BroadcastLang::Zh => "当前地图暂无售卖机数据，请稍候刷新".to_string(),
+            BroadcastLang::En => "No vending machine data yet".to_string(),
+            BroadcastLang::Bilingual => "暂无售卖机数据 | No vending data yet".to_string(),
+        };
     }
     if q.is_empty() {
         let in_stock_count = shops.iter().filter(|s| !s.out_of_stock).count();
@@ -2111,15 +2644,35 @@ pub fn format_shop_search(shops: &[VendingShopInfo], query: &str) -> String {
             .take(3)
             .map(|s| format!("[{}]{}", s.grid, s.name))
             .collect();
-        return format!(
-            "在售商店 {in_stock_count}/{} 家: {} (输入 shop+物品名 可搜货)",
-            shops.len(),
-            if preview.is_empty() {
-                "均售罄".to_string()
-            } else {
-                preview.join(" · ")
-            }
-        );
+        return match lang {
+            BroadcastLang::Zh => format!(
+                "在售商店 {in_stock_count}/{} 家: {} (输入 shop+物品名 可搜货)",
+                shops.len(),
+                if preview.is_empty() {
+                    "均售罄".to_string()
+                } else {
+                    preview.join(" · ")
+                }
+            ),
+            BroadcastLang::En => format!(
+                "Shops {in_stock_count}/{}: {} (use shop <item>)",
+                shops.len(),
+                if preview.is_empty() {
+                    "All empty".to_string()
+                } else {
+                    preview.join(" · ")
+                }
+            ),
+            BroadcastLang::Bilingual => format!(
+                "商店/Shops {in_stock_count}/{}: {}",
+                shops.len(),
+                if preview.is_empty() {
+                    "均售罄/Empty".to_string()
+                } else {
+                    preview.join(" · ")
+                }
+            ),
+        };
     }
 
     let ids = find_item_ids_by_query(q);
@@ -2134,15 +2687,21 @@ pub fn format_shop_search(shops: &[VendingShopInfo], query: &str) -> String {
             let item_hit = ids.contains(&offer.item_id)
                 || offer.item_name.to_ascii_lowercase().contains(&q_low);
             if item_hit || shop_name_hit {
+                let item_disp = item_display_name_lang(offer.item_id, offer.item_is_blueprint, lang);
+                let cur_disp = item_display_name_lang(offer.currency_id, false, lang);
+                let stock_tag = match lang {
+                    BroadcastLang::Zh => format!("余{}", offer.amount_in_stock),
+                    BroadcastLang::En => format!("left {}", offer.amount_in_stock),
+                    BroadcastLang::Bilingual => format!("余/left {}", offer.amount_in_stock),
+                };
                 matches.push(format!(
-                    "[{}]{}:{}x{}={}{} (余{})",
+                    "[{}]{}:{}x{}={}{} ({stock_tag})",
                     shop.grid,
                     shop.name.chars().take(10).collect::<String>(),
-                    offer.item_name,
+                    item_disp,
                     offer.quantity,
                     offer.cost_per_item,
-                    offer.currency_name,
-                    offer.amount_in_stock
+                    cur_disp,
                 ));
                 if matches.len() >= 2 {
                     break;
@@ -2154,31 +2713,67 @@ pub fn format_shop_search(shops: &[VendingShopInfo], query: &str) -> String {
         }
     }
     if matches.is_empty() {
-        format!("全图售卖机暂未搜到「{q}」的现货")
+        match lang {
+            BroadcastLang::Zh => format!("全图售卖机暂未搜到「{q}」的现货"),
+            BroadcastLang::En => format!("No stock found for \"{q}\""),
+            BroadcastLang::Bilingual => format!("未搜到「{q}」现货 | No stock for \"{q}\""),
+        }
     } else {
         matches.join(" | ")
     }
 }
 
 pub fn format_help_summary(cfg: &BotConfig) -> String {
+    let lang = BroadcastLang::from_config(&cfg.broadcast_lang);
     let p = &cfg.command_prefix;
     let mut parts = Vec::new();
     if cfg.commands.server_enabled {
-        parts.push(format!("{p}{}服况", cfg.commands.server_alias));
+        parts.push(match lang {
+            BroadcastLang::Zh => format!("{p}{}服况", cfg.commands.server_alias),
+            BroadcastLang::En => format!("{p}{}(server)", cfg.commands.server_alias),
+            BroadcastLang::Bilingual => format!("{p}{}服况/Pop", cfg.commands.server_alias),
+        });
     }
     if cfg.commands.time_enabled {
-        parts.push(format!("{p}{}时间", cfg.commands.time_alias));
+        parts.push(match lang {
+            BroadcastLang::Zh => format!("{p}{}时间", cfg.commands.time_alias),
+            BroadcastLang::En => format!("{p}{}(time)", cfg.commands.time_alias),
+            BroadcastLang::Bilingual => format!("{p}{}时间/Time", cfg.commands.time_alias),
+        });
     }
     if cfg.commands.team_enabled {
-        parts.push(format!("{p}{}队友", cfg.commands.team_alias));
+        parts.push(match lang {
+            BroadcastLang::Zh => format!("{p}{}队友", cfg.commands.team_alias),
+            BroadcastLang::En => format!("{p}{}(team)", cfg.commands.team_alias),
+            BroadcastLang::Bilingual => format!("{p}{}队友/Team", cfg.commands.team_alias),
+        });
+    }
+    if cfg.commands.afk_enabled {
+        parts.push(match lang {
+            BroadcastLang::Zh => format!("{p}{}在线挂机", cfg.commands.afk_alias),
+            BroadcastLang::En => format!("{p}{}(online/AFK)", cfg.commands.afk_alias),
+            BroadcastLang::Bilingual => format!("{p}{}在线/AFK", cfg.commands.afk_alias),
+        });
     }
     if cfg.commands.translate_enabled {
-        parts.push(format!("{p}{}翻译", cfg.commands.translate_alias));
+        parts.push(match lang {
+            BroadcastLang::Zh => format!("{p}{}翻译", cfg.commands.translate_alias),
+            BroadcastLang::En => format!("{p}{}(translate)", cfg.commands.translate_alias),
+            BroadcastLang::Bilingual => format!("{p}{}翻译/Tr", cfg.commands.translate_alias),
+        });
     }
     if parts.is_empty() {
-        "指令列表暂未启用".to_string()
+        match lang {
+            BroadcastLang::Zh => "指令列表暂未启用".to_string(),
+            BroadcastLang::En => "No commands enabled".to_string(),
+            BroadcastLang::Bilingual => "指令未启用 | No commands enabled".to_string(),
+        }
     } else {
-        format!("可用指令: {}", parts.join(" "))
+        match lang {
+            BroadcastLang::Zh => format!("可用指令: {}", parts.join(" ")),
+            BroadcastLang::En => format!("Commands: {}", parts.join(" ")),
+            BroadcastLang::Bilingual => format!("指令/Cmds: {}", parts.join(" ")),
+        }
     }
 }
 
@@ -2202,13 +2797,16 @@ fn is_offer_watched(cfg: &BotConfig, shop_name: &str, item_id: i32, item_name: &
     false
 }
 
-fn world_event_info(marker_type: i32, alerts: &BotAlertSettings) -> Option<(&'static str, bool)> {
+fn world_event_info(
+    marker_type: i32,
+    alerts: &BotAlertSettings,
+) -> Option<(&'static str, &'static str, bool)> {
     match marker_type {
-        5 => Some(("货船已刷新", alerts.cargo)),
-        8 => Some(("武装直升机已出动", alerts.heli)),
-        4 => Some(("运输直升机 CH47 正在巡航", alerts.ch47)),
-        6 => Some(("地图出现密码箱", alerts.crate_drop)),
-        2 => Some(("附近发生爆炸/击落事件", alerts.explosion)),
+        5 => Some(("货船已刷新", "Cargo Ship spawned", alerts.cargo)),
+        8 => Some(("武装直升机已出动", "Patrol Heli spawned", alerts.heli)),
+        4 => Some(("运输直升机 CH47 正在巡航", "CH47 Chinook spawned", alerts.ch47)),
+        6 => Some(("地图出现密码箱", "Locked Crate dropped", alerts.crate_drop)),
+        2 => Some(("附近发生爆炸/击落事件", "Explosion/Crash detected", alerts.explosion)),
         _ => None,
     }
 }
@@ -2231,6 +2829,7 @@ fn diff_marker_events(
 ) -> Vec<String> {
     let ws = if rp.map_size > 0 { rp.map_size } else { 4000 };
     let cfg = st.config.clone();
+    let lang = BroadcastLang::from_config(&cfg.broadcast_lang);
 
     let mut current_map: HashMap<u32, MarkerBaseline> = HashMap::new();
     let mut vending_shops = Vec::new();
@@ -2238,7 +2837,11 @@ fn diff_marker_events(
     for mk in markers {
         let g = grid_ref(mk.x as f64, mk.y as f64, ws);
         let grid = if g.is_empty() || g == "—" {
-            "海面".to_string()
+            match lang {
+                BroadcastLang::Zh => "海面".to_string(),
+                BroadcastLang::En => "Sea".to_string(),
+                BroadcastLang::Bilingual => "海面/Sea".to_string(),
+            }
         } else {
             g
         };
@@ -2304,9 +2907,18 @@ fn diff_marker_events(
         // 先检查世界动态刷新
         for (id, cur) in &current_map {
             if !st.prev_markers.contains_key(id) {
-                if let Some((label, enabled)) = world_event_info(cur.r#type, &cfg.alerts) {
+                if let Some((label_zh, label_en, enabled)) =
+                    world_event_info(cur.r#type, &cfg.alerts)
+                {
                     if enabled && cooldown_allow(st, &format!("ev:{}:{}", cur.r#type, cur.grid), now) {
-                        alerts.push(format!("{label} · 位置 [{}]", cur.grid));
+                        let msg = match lang {
+                            BroadcastLang::Zh => format!("{label_zh} · 位置 [{}]", cur.grid),
+                            BroadcastLang::En => format!("{label_en} at [{}]", cur.grid),
+                            BroadcastLang::Bilingual => {
+                                format!("{label_zh} [{}] | {label_en} [{}]", cur.grid, cur.grid)
+                            }
+                        };
+                        alerts.push(msg);
                     }
                 }
             }
@@ -2328,19 +2940,40 @@ fn diff_marker_events(
                     .iter()
                     .filter(|o| o.amount_in_stock > 0)
                     .take(3)
-                    .map(|o| item_display_name(o.item_id, o.item_is_blueprint))
+                    .map(|o| item_display_name_lang(o.item_id, o.item_is_blueprint, lang))
                     .collect();
-                let items_text = if sample.is_empty() {
-                    "暂无库存".to_string()
-                } else {
-                    format!("在售: {}", sample.join("/"))
-                };
                 if cooldown_allow(st, &format!("vend_new:{mk_id}", mk_id = mk.id), now) {
-                    alerts.push(format!(
-                        "新售卖机上线 [{}] {} ({items_text})",
-                        cur.grid,
-                        cur.name.chars().take(16).collect::<String>()
-                    ));
+                    let short_shop: String = cur.name.chars().take(16).collect();
+                    let msg = match lang {
+                        BroadcastLang::Zh => {
+                            let items_text = if sample.is_empty() {
+                                "暂无库存".to_string()
+                            } else {
+                                format!("在售: {}", sample.join("/"))
+                            };
+                            format!("新售卖机上线 [{}] {short_shop} ({items_text})", cur.grid)
+                        }
+                        BroadcastLang::En => {
+                            let items_text = if sample.is_empty() {
+                                "Empty".to_string()
+                            } else {
+                                format!("Selling: {}", sample.join("/"))
+                            };
+                            format!("New Shop [{}] {short_shop} ({items_text})", cur.grid)
+                        }
+                        BroadcastLang::Bilingual => {
+                            let items_text = if sample.is_empty() {
+                                "无库存/Empty".to_string()
+                            } else {
+                                sample.join(",")
+                            };
+                            format!(
+                                "新售卖机上线/New Shop [{}] {short_shop} ({items_text})",
+                                cur.grid
+                            )
+                        }
+                    };
+                    alerts.push(msg);
                 }
             }
 
@@ -2349,8 +2982,8 @@ fn diff_marker_events(
                     if so.amount_in_stock <= 0 {
                         continue;
                     }
-                    let item_name = item_display_name(so.item_id, so.item_is_blueprint);
-                    if !is_offer_watched(&cfg, &cur.name, so.item_id, &item_name) {
+                    let item_name_zh = item_display_name(so.item_id, so.item_is_blueprint);
+                    if !is_offer_watched(&cfg, &cur.name, so.item_id, &item_name_zh) {
                         continue;
                     }
                     let was_stocked = prev_stocks
@@ -2366,15 +2999,25 @@ fn diff_marker_events(
                             now,
                         )
                     {
-                        let currency = item_display_name(so.currency_id, so.currency_is_blueprint);
-                        alerts.push(format!(
-                            "货架提醒 [{}] {}: {item_name}x{}={}{currency}(余{})",
-                            cur.grid,
-                            cur.name.chars().take(12).collect::<String>(),
-                            so.quantity,
-                            so.cost_per_item,
-                            so.amount_in_stock
-                        ));
+                        let item_disp = item_display_name_lang(so.item_id, so.item_is_blueprint, lang);
+                        let currency_disp =
+                            item_display_name_lang(so.currency_id, so.currency_is_blueprint, lang);
+                        let short_shop: String = cur.name.chars().take(12).collect();
+                        let msg = match lang {
+                            BroadcastLang::Zh => format!(
+                                "货架提醒 [{}] {short_shop}: {item_disp}x{}={}{currency_disp}(余{})",
+                                cur.grid, so.quantity, so.cost_per_item, so.amount_in_stock
+                            ),
+                            BroadcastLang::En => format!(
+                                "Shop Alert [{}] {short_shop}: {item_disp}x{}={}{currency_disp}(left {})",
+                                cur.grid, so.quantity, so.cost_per_item, so.amount_in_stock
+                            ),
+                            BroadcastLang::Bilingual => format!(
+                                "货架/Shop [{}] {short_shop}: {item_disp}x{}={}{currency_disp}(余/{})",
+                                cur.grid, so.quantity, so.cost_per_item, so.amount_in_stock
+                            ),
+                        };
+                        alerts.push(msg);
                     }
                 }
             }
@@ -2393,10 +3036,12 @@ fn diff_team_events(st: &mut BotRuntimeState, rp: &RustPlusState, now: u64) -> V
     }
 
     let cfg = st.config.clone();
+    let lang = BroadcastLang::from_config(&cfg.broadcast_lang);
     let afk_ms = u64::from(cfg.alerts.team_afk_minutes.max(1)) * 60_000;
 
     if !st.initialized_team {
         for m in &rp.members {
+            let dt = m.death_time.unwrap_or(0);
             st.prev_members.insert(
                 m.steam_id.clone(),
                 MemberTrack {
@@ -2405,8 +3050,17 @@ fn diff_team_events(st: &mut BotRuntimeState, rp: &RustPlusState, now: u64) -> V
                     is_alive: m.is_alive,
                     x: m.x,
                     y: m.y,
+                    death_time: dt,
+                    spawn_time: m.spawn_time.unwrap_or(0),
                     last_move_ms: now,
                     afk_notified: false,
+                    last_death_pos: if !m.is_alive && (m.x != 0 || m.y != 0) {
+                        Some((m.x, m.y))
+                    } else {
+                        None
+                    },
+                    last_death_alert_ms: 0,
+                    last_alerted_death_time: dt,
                 },
             );
         }
@@ -2417,6 +3071,8 @@ fn diff_team_events(st: &mut BotRuntimeState, rp: &RustPlusState, now: u64) -> V
     let mut alerts = Vec::new();
     for m in &rp.members {
         let sid = &m.steam_id;
+        let cur_death_time = m.death_time.unwrap_or(0);
+        let cur_spawn_time = m.spawn_time.unwrap_or(0);
         let Some(prev) = st.prev_members.get(sid).cloned() else {
             st.prev_members.insert(
                 sid.clone(),
@@ -2426,43 +3082,156 @@ fn diff_team_events(st: &mut BotRuntimeState, rp: &RustPlusState, now: u64) -> V
                     is_alive: m.is_alive,
                     x: m.x,
                     y: m.y,
+                    death_time: cur_death_time,
+                    spawn_time: cur_spawn_time,
                     last_move_ms: now,
                     afk_notified: false,
+                    last_death_pos: if !m.is_alive && (m.x != 0 || m.y != 0) {
+                        Some((m.x, m.y))
+                    } else {
+                        None
+                    },
+                    last_death_alert_ms: 0,
+                    last_alerted_death_time: cur_death_time,
                 },
             );
             continue;
         };
 
         let moved = (m.x - prev.x).abs() >= 3 || (m.y - prev.y).abs() >= 3;
+        let alive_to_dead = prev.is_alive && !m.is_alive;
+        let death_ts_advanced = cur_death_time > 0 && cur_death_time > prev.death_time;
+        // 避免同一死亡事件在上一帧已通过 alive_to_dead 播报（当时 death_time 尚未刷新）后，下一帧 death_time 补齐时重复播报
+        let suppress_stale_ts_dup = !alive_to_dead
+            && !m.is_alive
+            && !prev.is_alive
+            && prev.last_death_alert_ms > 0
+            && now.saturating_sub(prev.last_death_alert_ms) < 4_000
+            && prev.last_alerted_death_time == prev.death_time;
+        // 在线死亡 / 轮询间隔内秒复活(death_time 递增) / 离线睡姿被抄家击杀 均能准确触发；
+        // 若 mod 服在玩家下线瞬间把 is_alive 置 false 但 death_time 未增长，则不误报
+        let just_died = if alive_to_dead && (m.is_online || !prev.is_online) {
+            true
+        } else if death_ts_advanced && !suppress_stale_ts_dup {
+            true
+        } else {
+            false
+        };
+
+        // 阵亡坐标选取：
+        // 1) 若玩家在两次轮询间隙已秒复活（just_died && m.is_alive），当前 m.x/m.y 已是新床/睡袋坐标，必须取阵亡前的 prev 坐标；
+        // 2) 若当前仍处于死亡状态且坐标非零，优先取服务端给出的阵亡点 m.x/m.y；
+        // 3) 若阵亡瞬间坐标被清零 (0,0)，自动回退到阵亡前最后已知坐标 prev。
+        let death_coords = if just_died && m.is_alive && (prev.x != 0 || prev.y != 0) {
+            (prev.x, prev.y)
+        } else if m.x != 0 || m.y != 0 {
+            (m.x, m.y)
+        } else if prev.x != 0 || prev.y != 0 {
+            (prev.x, prev.y)
+        } else {
+            (0, 0)
+        };
         let mut next = MemberTrack {
             name: m.name.clone(),
             is_online: m.is_online,
             is_alive: m.is_alive,
-            x: m.x,
-            y: m.y,
+            x: if !m.is_alive && m.x == 0 && m.y == 0 {
+                prev.x
+            } else {
+                m.x
+            },
+            y: if !m.is_alive && m.x == 0 && m.y == 0 {
+                prev.y
+            } else {
+                m.y
+            },
+            death_time: cur_death_time.max(prev.death_time),
+            spawn_time: cur_spawn_time.max(prev.spawn_time),
             last_move_ms: if moved || !m.is_online || !m.is_alive || !prev.is_online || !prev.is_alive {
                 now
             } else {
                 prev.last_move_ms
             },
             afk_notified: prev.afk_notified,
+            last_death_pos: if just_died {
+                Some(death_coords)
+            } else if m.is_alive {
+                None
+            } else {
+                prev.last_death_pos
+            },
+            last_death_alert_ms: if just_died {
+                now
+            } else {
+                prev.last_death_alert_ms
+            },
+            last_alerted_death_time: if just_died || suppress_stale_ts_dup {
+                cur_death_time.max(prev.last_alerted_death_time)
+            } else {
+                prev.last_alerted_death_time
+            },
         };
 
         if cfg.enabled {
             if !prev.is_online && m.is_online && cfg.alerts.team_online {
-                alerts.push(format!("队友 {} 已上线 [{}]", m.name, m.grid));
+                let msg = match lang {
+                    BroadcastLang::Zh => format!("队友 {} 已上线 [{}]", m.name, m.grid),
+                    BroadcastLang::En => format!("{} is online [{}]", m.name, m.grid),
+                    BroadcastLang::Bilingual => {
+                        format!("队友 {} 已上线 [{}] | {} online [{}]", m.name, m.grid, m.name, m.grid)
+                    }
+                };
+                alerts.push(msg);
             } else if prev.is_online && !m.is_online && cfg.alerts.team_offline {
-                alerts.push(format!("队友 {} 已下线", m.name));
+                let msg = match lang {
+                    BroadcastLang::Zh => format!("队友 {} 已下线", m.name),
+                    BroadcastLang::En => format!("{} went offline", m.name),
+                    BroadcastLang::Bilingual => {
+                        format!("队友 {} 已下线 | {} offline", m.name, m.name)
+                    }
+                };
+                alerts.push(msg);
             }
 
-            if prev.is_alive && !m.is_alive && m.is_online && cfg.alerts.team_death {
-                alerts.push(format!("队友 {} 在 [{}] 阵亡", m.name, m.grid));
+            if just_died && cfg.alerts.team_death {
+                let (loc_primary, loc_en) = format_death_location(
+                    death_coords.0,
+                    death_coords.1,
+                    &m.grid,
+                    rp.map_size,
+                    lang,
+                );
+                let offline_zh = if !m.is_online { "(离线)" } else { "" };
+                let offline_en = if !m.is_online { " (offline)" } else { "" };
+                let msg = match lang {
+                    BroadcastLang::Zh => format!("队友 {}{} 在 {} 阵亡", m.name, offline_zh, loc_primary),
+                    BroadcastLang::En => format!("{}{} died at {}", m.name, offline_en, loc_primary),
+                    BroadcastLang::Bilingual => {
+                        format!(
+                            "队友 {}{} 阵亡 {} | {}{} died at {}",
+                            m.name, offline_zh, loc_primary, m.name, offline_en, loc_en
+                        )
+                    }
+                };
+                alerts.push(msg);
             }
 
             if m.is_online && m.is_alive {
                 if moved {
                     if prev.afk_notified && cfg.alerts.team_afk_return {
-                        alerts.push(format!("队友 {} 结束挂机恢复活动 [{}]", m.name, m.grid));
+                        let msg = match lang {
+                            BroadcastLang::Zh => {
+                                format!("队友 {} 结束挂机恢复活动 [{}]", m.name, m.grid)
+                            }
+                            BroadcastLang::En => {
+                                format!("{} is back from AFK [{}]", m.name, m.grid)
+                            }
+                            BroadcastLang::Bilingual => format!(
+                                "队友 {} 结束挂机 [{}] | {} back from AFK [{}]",
+                                m.name, m.grid, m.name, m.grid
+                            ),
+                        };
+                        alerts.push(msg);
                     }
                     next.afk_notified = false;
                 } else if !prev.afk_notified
@@ -2470,10 +3239,20 @@ fn diff_team_events(st: &mut BotRuntimeState, rp: &RustPlusState, now: u64) -> V
                 {
                     next.afk_notified = true;
                     if cfg.alerts.team_afk {
-                        alerts.push(format!(
-                            "队友 {} 已在 [{}] 挂机超过 {} 分钟",
-                            m.name, m.grid, cfg.alerts.team_afk_minutes
-                        ));
+                        let mins = cfg.alerts.team_afk_minutes;
+                        let msg = match lang {
+                            BroadcastLang::Zh => {
+                                format!("队友 {} 已在 [{}] 挂机超过 {} 分钟", m.name, m.grid, mins)
+                            }
+                            BroadcastLang::En => {
+                                format!("{} is AFK at [{}] (>{}m)", m.name, m.grid, mins)
+                            }
+                            BroadcastLang::Bilingual => format!(
+                                "队友 {} 在 [{}] 挂机超过 {} 分钟 | {} AFK [{}] (>{}m)",
+                                m.name, m.grid, mins, m.name, m.grid, mins
+                            ),
+                        };
+                        alerts.push(msg);
                     }
                 }
             } else {
@@ -2595,7 +3374,8 @@ mod tests {
 
     #[test]
     fn test_marker_diff_baseline_events_and_watched_vending_items() {
-        let cfg = BotConfig::default();
+        let mut cfg = BotConfig::default();
+        cfg.broadcast_lang = "zh".to_string();
         let mut st = make_runtime(cfg);
         let rp = sample_state();
 
@@ -2703,10 +3483,10 @@ mod tests {
         let a3 = diff_team_events(&mut st, &rp, 330_000);
         assert!(a3.iter().any(|m| m.contains("结束挂机")));
 
-        // 阵亡
+        // 阵亡（含格内具体方位与坐标，且在默认双语模式下包含中英文）
         rp.members[0].is_alive = false;
         let a4 = diff_team_events(&mut st, &rp, 340_000);
-        assert!(a4.iter().any(|m| m.contains("阵亡")));
+        assert!(a4.iter().any(|m| m.contains("阵亡") && m.contains("died at") && m.contains("(2020,2000)")));
 
         // 退队后应从 prev_members 清理，过期 cooldowns 也应被清理
         st.cooldowns.insert("old-ev".to_string(), 100);
@@ -2871,5 +3651,206 @@ mod tests {
             "自动播报",
         );
         assert_eq!(st.logs.len(), log_count_after_first);
+    }
+
+    #[test]
+    fn test_bilingual_death_subgrid_and_gj_online_afk_stats() {
+        use crate::rustplus::RustClanMemberItem;
+
+        let mut cfg = BotConfig::default();
+        assert_eq!(cfg.broadcast_lang, "zh+en");
+        assert!(matches!(parse_chat_command("!gj", &cfg), Some(ParsedCommand::Afk)));
+        assert!(matches!(parse_chat_command("！gj", &cfg), Some(ParsedCommand::Afk)));
+        assert!(matches!(parse_chat_command("!afk", &cfg), Some(ParsedCommand::Afk)));
+        assert!(matches!(parse_chat_command("!在线", &cfg), Some(ParsedCommand::Afk)));
+
+        let mut st = make_runtime(cfg.clone());
+        let mut rp = sample_state();
+        rp.clan_tag = Some("SBX".to_string());
+        rp.clan_name = Some("ScrapBox".to_string());
+        rp.clan_member_count = Some(4);
+        rp.clan_members = vec![
+            RustClanMemberItem {
+                steam_id: "76561198011111111".to_string(),
+                name: "Kestrel".to_string(),
+                role_name: "Leader".to_string(),
+                rank: 0,
+                is_online: true,
+                is_in_team: true,
+                grid: Some("N13".to_string()),
+                last_seen: None,
+                notes: None,
+            },
+            RustClanMemberItem {
+                steam_id: "76561198022222222".to_string(),
+                name: "Bravo".to_string(),
+                role_name: "Member".to_string(),
+                rank: 1,
+                is_online: true,
+                is_in_team: true,
+                grid: Some("K10".to_string()),
+                last_seen: None,
+                notes: None,
+            },
+            RustClanMemberItem {
+                steam_id: "76561198033333333".to_string(),
+                name: "Charlie".to_string(),
+                role_name: "Member".to_string(),
+                rank: 1,
+                is_online: true,
+                is_in_team: false,
+                grid: None,
+                last_seen: None,
+                notes: None,
+            },
+            RustClanMemberItem {
+                steam_id: "76561198044444444".to_string(),
+                name: "Delta".to_string(),
+                role_name: "Member".to_string(),
+                rank: 1,
+                is_online: false,
+                is_in_team: false,
+                grid: None,
+                last_seen: None,
+                notes: None,
+            },
+        ];
+        rp.members[0].is_online = true;
+        rp.members[0].x = 2010;
+        rp.members[0].y = 1990;
+        rp.members.push(RustMemberItem {
+            steam_id: "76561198022222222".to_string(),
+            name: "Bravo".to_string(),
+            grid: "K10".to_string(),
+            x: 1550,
+            y: 2450,
+            is_alive: true,
+            is_online: true,
+            is_leader: false,
+            hp: 100,
+            spawn_time: None,
+            death_time: None,
+        });
+
+        // 建立基线
+        assert!(diff_team_events(&mut st, &rp, 10_000).is_empty());
+
+        // 6 分钟后 Bravo 未动进入挂机，Kestrel 移动后在阵亡瞬间坐标被清零（测试回退到阵亡前精确坐标）
+        rp.members[0].x = 2050;
+        rp.members[0].y = 1950;
+        let _ = diff_team_events(&mut st, &rp, 10_000 + 360_000);
+
+        let afks = collect_afk_members(&st.prev_members, &rp, 5, 10_000 + 360_000);
+        assert_eq!(afks.len(), 1);
+        assert_eq!(afks[0].name, "Bravo");
+
+        let gj_bi = format_afk_summary(&rp, &afks, BroadcastLang::Bilingual);
+        assert!(gj_bi.contains("战队/Clan[SBX] 3/4"));
+        assert!(gj_bi.contains("队伍/Team 2/2"));
+        assert!(gj_bi.contains("挂机/AFK 1: Bravo[K10 6m]"));
+
+        let gj_zh = format_afk_summary(&rp, &afks, BroadcastLang::Zh);
+        assert!(gj_zh.contains("战队[SBX]在线 3/4"));
+        assert!(gj_zh.contains("队伍在线 2/2"));
+        assert!(gj_zh.contains("挂机 1人: Bravo[K10 6m]"));
+
+        let gj_en = format_afk_summary(&rp, &afks, BroadcastLang::En);
+        assert!(gj_en.contains("Clan[SBX] Online 3/4"));
+        assert!(gj_en.contains("Team 2/2"));
+        assert!(gj_en.contains("AFK 1: Bravo[K10 6m]"));
+
+        // Kestrel 阵亡且坐标瞬间变 (0,0)，应自动回退到阵亡前 (2050,1950) 并播报准确格子与九宫方位
+        rp.members[0].is_alive = false;
+        rp.members[0].x = 0;
+        rp.members[0].y = 0;
+        rp.members[0].grid = "—".to_string();
+        let death_alerts = diff_team_events(&mut st, &rp, 10_000 + 370_000);
+        assert_eq!(death_alerts.len(), 1);
+        let msg = &death_alerts[0];
+        assert!(msg.contains("Kestrel"));
+        assert!(msg.contains("(2050,1950)"));
+        assert!(msg.contains("died at"));
+        assert!(!msg.contains("未知"));
+
+        // 服务器与时间双语播报
+        let srv_bi = format_server_summary(&rp, BroadcastLang::Bilingual);
+        assert!(srv_bi.contains("在线/Pop") && srv_bi.contains("白天/Day"));
+        let time_en = format_time_summary(&rp, BroadcastLang::En);
+        assert!(time_en.contains("Time ") && time_en.contains("Rise "));
+
+        cfg.broadcast_lang = "en".to_string();
+        assert_eq!(cfg.sanitize().broadcast_lang, "en");
+    }
+
+    #[test]
+    fn test_team_death_fast_respawn_consecutive_and_offline_raid() {
+        let mut cfg = BotConfig::default();
+        cfg.broadcast_lang = "zh".to_string();
+        let mut st = make_runtime(cfg);
+        let mut rp = sample_state();
+        rp.members[0].is_online = true;
+        rp.members[0].is_alive = true;
+        rp.members[0].x = 2050;
+        rp.members[0].y = 1950;
+        rp.members[0].death_time = Some(1000);
+        rp.members[0].spawn_time = Some(1010);
+
+        // 首帧建立基线
+        assert!(diff_team_events(&mut st, &rp, 10_000).is_empty());
+
+        // 场景 1：两次轮询间隙队友阵亡并秒起床（is_alive 仍为 true，但 death_time 推进且坐标跳回基地）
+        rp.members[0].is_alive = true;
+        rp.members[0].death_time = Some(1050);
+        rp.members[0].spawn_time = Some(1052);
+        rp.members[0].x = 500;
+        rp.members[0].y = 500;
+        rp.members[0].grid = "D23".to_string();
+        let a_fast = diff_team_events(&mut st, &rp, 15_000);
+        assert_eq!(a_fast.len(), 1);
+        assert!(a_fast[0].contains("Kestrel"));
+        // 必须报阵亡前的 (2050,1950)，不能误报成复活床 (500,500)
+        assert!(a_fast[0].contains("(2050,1950)"));
+        assert!(!a_fast[0].contains("(500,500)"));
+
+        // 场景 2：常规死亡（death_time 延迟一帧更新时不重复播报）
+        rp.members[0].is_alive = false;
+        rp.members[0].x = 600;
+        rp.members[0].y = 600;
+        let a_d1 = diff_team_events(&mut st, &rp, 20_000);
+        assert_eq!(a_d1.len(), 1);
+        assert!(a_d1[0].contains("(600,600)"));
+
+        // 1.5s 后 death_time 补齐，不应重复播报
+        rp.members[0].death_time = Some(1060);
+        let a_dup = diff_team_events(&mut st, &rp, 21_500);
+        assert!(a_dup.is_empty());
+
+        // 场景 3：6 秒后仍在死亡界面又死一次（守尸/连死，death_time 再次增长）
+        rp.members[0].death_time = Some(1068);
+        let a_consec = diff_team_events(&mut st, &rp, 28_000);
+        assert_eq!(a_consec.len(), 1);
+
+        // 场景 4：离线睡姿被抄家击杀（原本已离线且存活 -> 离线死亡）应正常报警
+        rp.members[0].is_online = false;
+        rp.members[0].is_alive = true;
+        rp.members[0].x = 1200;
+        rp.members[0].y = 1200;
+        let _ = diff_team_events(&mut st, &rp, 40_000);
+
+        rp.members[0].is_alive = false;
+        rp.members[0].death_time = Some(1100);
+        let a_off = diff_team_events(&mut st, &rp, 45_000);
+        assert_eq!(a_off.len(), 1);
+        assert!(a_off[0].contains("(离线)"));
+        assert!(a_off[0].contains("(1200,1200)"));
+
+        // 场景 5：mod 服在玩家下线瞬间清掉 is_alive 但 death_time 不变，不应误报阵亡
+        rp.members[0].is_online = true;
+        rp.members[0].is_alive = true;
+        let _ = diff_team_events(&mut st, &rp, 60_000);
+        rp.members[0].is_online = false;
+        rp.members[0].is_alive = false;
+        let a_logout = diff_team_events(&mut st, &rp, 63_000);
+        assert!(a_logout.iter().all(|m| !m.contains("阵亡")));
     }
 }

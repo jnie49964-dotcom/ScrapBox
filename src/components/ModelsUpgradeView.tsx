@@ -13,12 +13,14 @@ import {
   reconnectGatewaySession,
   removeLocalModel,
   restartLocalEngine,
+  selectLocalModel,
   setLocalEngineComputeMode,
 } from '../api';
 import type { I18nKey } from '../i18n';
 import { DEFAULT_GATEWAY_URL } from '../store';
 import type {
   AppUpdateInfo,
+  ComputeMode,
   DeployProgress,
   EnvSetupProgress,
   GatewayStatus,
@@ -30,6 +32,7 @@ import type {
   VaultStatus,
 } from '../types';
 import { Icon } from './Icon';
+import { ModelCoreStage, ModelVendorGlyph, resolveModelVendor } from './ModelCoreStage';
 import { Segmented } from './Segmented';
 
 type SubTab = 'models' | 'cloud';
@@ -48,7 +51,7 @@ interface ModelsUpgradeViewProps {
   onUpdateSettings: (patch: Partial<Settings>) => void;
   onEngineChange: (next: LocalEngineStatus) => void;
   onSystemInfoChange: (next: SystemInfo) => void;
-  onDeployLocal: () => Promise<void>;
+  onDeployLocal: (modelId?: string) => Promise<void>;
   onCancelLocalDeploy: () => Promise<void>;
   onToggleLocalEngine: () => Promise<void>;
   onOpenEnvSetup?: () => void;
@@ -62,18 +65,104 @@ const DEPLOY_STEPS: Array<{ key: DeployProgress['stage']; label: string }> = [
   { key: 'starting', label: '启动引擎' },
 ];
 
-const ROADMAP_ITEMS = [
+const FALLBACK_MODELS: ModelReleaseItem[] = [
   {
-    version: 'ScrapBox v1.1',
-    badge: '后续训练规划',
-    title: '俄语实战缩略语与长句对齐增强',
-    desc: '针对东欧服高频俄语缩写、骂战俚语及多句连发场景扩充双语对齐语料，降低长句切分漏译率。',
+    id: 'scrapbox-mt-v6-half-28l-1_59g-iq4_xs',
+    name: 'ScrapBox v6.0 Lite+ (28L)',
+    version: 'v6.0',
+    filename: 'scrapbox-mt-v6-half-28l-1_59g-iq4_xs.gguf',
+    url: '',
+    bytes: 1_708_179_200,
+    sha256: '0a3a8998c08089dfd46b94e0aade940e3b8fd2b62f009e7b19061b792d994b88',
+    quant: 'IQ4_XS',
+    params: '28L',
+    languages: ['中文', 'English', 'Русский', '日本語', '한국어'],
+    recommended: true,
+    notes: '打 Rust 后台主力首选：28 层 5:1 对齐自蒸馏，1.59 GB 轻量体积、纯 CPU 峰值仅 1.89 GB 内存，盲评反超旧版 2.33 GB 满血模型且俄语全场第一。',
   },
   {
-    version: 'ScrapBox v2.0',
-    badge: '后续训练规划',
-    title: '更低端内存占用与语境记忆',
-    desc: '探索更高压缩比量化与轻量对话上下文缓存，进一步压缩常驻内存并提升多轮团队报点连贯性。',
+    id: 'scrapbox-mt-v6-pro-tg4b-q4_k_m',
+    name: 'ScrapBox v6.0 Pro (4B)',
+    version: 'v6.0',
+    filename: 'scrapbox-mt-v6-pro-tg4b-q4_k_m.gguf',
+    url: '',
+    bytes: 2_498_112_288,
+    sha256: '602b2aa437a611c7ef95289980593de940e3a33423de33060cda26d6e8425ea9',
+    quant: 'Q4_K_M',
+    params: '4B',
+    languages: ['中文', 'English', 'Русский', '日本語', '한국어'],
+    recommended: false,
+    notes: 'TranslateGemma-4B v6 满血旗舰：4 档 LLRD + 7 维在线 GRPO 强化，400 题护栏 99.00% 反超云端，适合独显 ≥6 GB 追求极致译文质量。',
+  },
+  {
+    id: 'scrapbox-mt-v3-q5_k_m',
+    name: 'ScrapBox v1.0 Lite (1.8B)',
+    version: 'v1.0',
+    filename: 'scrapbox-mt-v3-q5_k_m.gguf',
+    url: '',
+    bytes: 1_298_755_744,
+    sha256: '6e117c5b1cae6bdb8752484c94a91e859f27b6cee0eac7f3c55364890f682bbb',
+    quant: 'Q5_K_M',
+    params: '1.8B',
+    languages: ['中文', 'English', 'Русский'],
+    recommended: false,
+    notes: '超轻量经典兼容版：1.21 GB 体积，纯 CPU 0 显存也可极速运行，适合极低配置或老机器保底。',
+  },
+];
+
+const COMPUTE_PROFILES: Array<{
+  value: ComputeMode;
+  titleKey: I18nKey;
+  badge?: string;
+  vramHint4b: string;
+  vramHint18b: string;
+  desc: string;
+}> = [
+  {
+    value: 'gpu',
+    titleKey: 'mu.deviceGpu',
+    vramHint4b: '4B ~2.6 GB 显存 · ~75ms',
+    vramHint18b: '1.8B ~1.6 GB 显存 · ~60ms',
+    desc: '全层 GPU 加速（-ngl 99），适合 12GB+ 显卡或追求极速响应',
+  },
+  {
+    value: 'balanced',
+    titleKey: 'mu.deviceBalanced',
+    badge: '3080 推荐',
+    vramHint4b: '4B ~1.6 GB 显存 · ~350ms',
+    vramHint18b: '1.8B ~1.6 GB 显存 · ~60ms',
+    desc: '4B 半层卸载（-ngl 16），给 Rust 游戏留足 8GB+ 显存不掉帧',
+  },
+  {
+    value: 'igpu',
+    titleKey: 'mu.deviceIgpu',
+    badge: '0 独显',
+    vramHint4b: '独显 0 MB · 走 CPU 核显',
+    vramHint18b: '独显 0 MB · 走 CPU 核显',
+    desc: 'Vulkan 自动调度至集成核显，完全不抢独显（无核显自动回退 CPU）',
+  },
+  {
+    value: 'cpu',
+    titleKey: 'mu.deviceCpu',
+    vramHint4b: '显存 0 MB · ~800ms',
+    vramHint18b: '显存 0 MB · ~290ms',
+    desc: '纯 CPU 推理（-ngl 0），绝对不占任何显存，16GB+ 内存适用',
+  },
+];
+
+const IDLE_UNLOAD_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '0', label: '关闭' },
+  { value: '5', label: '5 分钟' },
+  { value: '10', label: '10 分钟' },
+  { value: '15', label: '15 分钟' },
+];
+
+const ROADMAP_ITEMS = [
+  {
+    version: 'ScrapBox v2.1',
+    badge: '规划中',
+    title: '极简 IQ4_XS 压缩分支与语音字幕联动',
+    desc: '进一步把 4B 模型体积压至 ~2.1 GB，并探索低延迟游戏内语音识别字幕翻译。',
   },
 ];
 
@@ -318,32 +407,66 @@ export function ModelsUpgradeView({
       onNotify('本机推理引擎已重启', 'success');
     });
 
-  const handleComputeModeChange = (mode: 'gpu' | 'cpu') =>
+  const handleComputeModeChange = (mode: ComputeMode) =>
     guardEngineOp(async () => {
-      const next = await setLocalEngineComputeMode(mode);
+      const next = await setLocalEngineComputeMode(mode, engine?.idleUnloadMinutes ?? 0);
       onEngineChange(next);
+      const labelMap: Record<ComputeMode, string> = {
+        gpu: '全速独显 (-ngl 99)',
+        balanced: '均衡保帧 (4B 半层卸载 ~1.6GB 显存)',
+        igpu: '核显零独显 (Vulkan 核显 / 无核显自动回退 CPU)',
+        cpu: '纯 CPU 零显存 (-ngl 0)',
+      };
       onNotify(
-        mode === 'cpu'
-          ? next.running
-            ? '已切换为「仅 CPU」模式并重启引擎（0 显存占用）'
-            : '已切换为「仅 CPU」推理模式（0 显存占用）'
-          : next.running
-            ? '已切换为「GPU 加速」模式并重启引擎'
-            : '已切换为「GPU 加速」推理模式',
+        next.running
+          ? `已切换为「${labelMap[mode]}」并重启引擎`
+          : `已保存运行方案：「${labelMap[mode]}」`,
         'success'
       );
     });
 
-  const handleRemove = () => {
-    if (!confirmRemove) {
+  const handleIdleUnloadChange = (minsStr: string) => {
+    const mins = Number.parseInt(minsStr, 10) || 0;
+    const currentMode: ComputeMode =
+      engine?.computeMode === 'balanced' ||
+      engine?.computeMode === 'igpu' ||
+      engine?.computeMode === 'cpu'
+        ? engine.computeMode
+        : 'gpu';
+    void guardEngineOp(async () => {
+      const next = await setLocalEngineComputeMode(currentMode, mins);
+      onEngineChange(next);
+      onNotify(
+        mins > 0
+          ? `已开启空闲 ${mins} 分钟自动释放显存（收到新翻译自动热唤醒）`
+          : '已关闭空闲自动释放，模型将保持常驻',
+        'success'
+      );
+    });
+  };
+
+  const handleSelectModel = (item: ModelReleaseItem) =>
+    guardEngineOp(async () => {
+      const next = await selectLocalModel(item.filename || item.id);
+      onEngineChange(next);
+      onNotify(
+        next.running
+          ? `已切换至 ${item.name} 并重启本地引擎`
+          : `已切换默认本地模型为 ${item.name}`,
+        'success'
+      );
+    });
+
+  const handleRemove = (targetFilename?: string) => {
+    if (!targetFilename && !confirmRemove) {
       setConfirmRemove(true);
       return;
     }
     setConfirmRemove(false);
     void guardEngineOp(async () => {
-      const next = await removeLocalModel();
+      const next = await removeLocalModel(targetFilename);
       onEngineChange(next);
-      onNotify('已卸载本机模型权重文件', 'info');
+      onNotify(targetFilename ? `已卸载模型文件 ${targetFilename}` : '已卸载当前本机模型权重文件', 'info');
     });
   };
 
@@ -402,22 +525,32 @@ export function ModelsUpgradeView({
     deploy.stage === 'verifying' ||
     deploy.stage === 'starting';
 
-  const flagship: ModelReleaseItem = manifest?.models?.[0] ?? {
-    id: 'scrapbox-mt-v3-q5_k_m',
-    name: 'ScrapBox v1.0',
-    version: 'v1.0',
-    filename: 'scrapbox-mt-v3-q5_k_m.gguf',
-    url: '',
-    bytes: engine?.modelSizeBytes || 0,
-    sha256: '',
-    quant: 'Q5_K_M',
-    params: '1.8B',
-    languages: ['中文', 'English', 'Русский'],
-    recommended: true,
-    notes: '专为 Rust 游戏队伍与公屏聊天微调的三语离线翻译模型',
-  };
+  const catalogModels: ModelReleaseItem[] =
+    manifest?.models && manifest.models.length > 0 ? manifest.models : FALLBACK_MODELS;
 
-  const shaPrefix = flagship.sha256 ? flagship.sha256.slice(0, 16) : '';
+  const installedSet = new Set(
+    (engine?.installedModels || []).map((f) => f.toLowerCase())
+  );
+  if (engine?.installed && engine.modelPath) {
+    const base = engine.modelPath.split(/[\\/]/).pop();
+    if (base) installedSet.add(base.toLowerCase());
+  }
+
+  const activeFilename = (engine?.modelPath || '').split(/[\\/]/).pop()?.toLowerCase() || '';
+  const activeModelItem: ModelReleaseItem =
+    catalogModels.find(
+      (m) =>
+        (activeFilename && m.filename.toLowerCase() === activeFilename) ||
+        (engine?.activeModelId && m.id.toLowerCase() === engine.activeModelId.toLowerCase())
+    ) ?? catalogModels[0];
+
+  const is4bActive =
+    engine?.modelFamily === 'translategemma' ||
+    /tg4b|4b|v6|28l/i.test(activeModelItem.id) ||
+    /4b|28l/i.test(activeModelItem.params);
+  const activeVendorMeta = resolveModelVendor(activeModelItem);
+
+  const shaPrefix = activeModelItem.sha256 ? activeModelItem.sha256.slice(0, 16) : '';
   const stepIdx = stepIndexForStage(deploy.stage);
   const dlMb = deploy.downloadedBytes ? (deploy.downloadedBytes / 1048576).toFixed(1) : '0.0';
   const totMb = deploy.totalBytes ? (deploy.totalBytes / 1048576).toFixed(1) : '0.0';
@@ -439,11 +572,22 @@ export function ModelsUpgradeView({
     { value: 'models', label: t('mu.tabModels') },
     { value: 'cloud', label: t('mu.tabCloud') },
   ];
-  const computeMode: 'gpu' | 'cpu' = engine?.computeMode === 'cpu' ? 'cpu' : 'gpu';
+  const computeMode: ComputeMode =
+    engine?.computeMode === 'balanced' ||
+    engine?.computeMode === 'igpu' ||
+    engine?.computeMode === 'cpu'
+      ? engine.computeMode
+      : 'gpu';
+  const idleUnloadValue = String(engine?.idleUnloadMinutes ?? 0);
+  const activeDev = engine?.activeDevice || computeMode;
   const activeDeviceLabel = engine?.running
-    ? (engine.activeDevice || computeMode) === 'cpu'
+    ? activeDev === 'cpu'
       ? t('mu.deviceActiveCpu')
-      : t('mu.deviceActiveGpu')
+      : activeDev === 'igpu'
+        ? t('mu.deviceActiveIgpu')
+        : activeDev === 'balanced'
+          ? t('mu.deviceActiveBalanced')
+          : t('mu.deviceActiveGpu')
     : t('mu.deviceIdle');
 
   return (
@@ -470,21 +614,31 @@ export function ModelsUpgradeView({
 
       {tab === 'models' ? (
         <div class="mu-panel" key="tab-models">
-          {/* 旗舰模型卡：ScrapBox v1.0 */}
+          {/* 顶部：当前激活模型总览 + 核心控制栏 */}
           <section class="card mu-hero mu-stagger" style="--stagger-i:0">
             <div class="mu-hero-top">
               <div class="mu-hero-title">
-                <div class="mu-hero-icon">
-                  <Icon name="package" size={22} />
+                <div class={`mu-hero-icon is-vendor-${activeVendorMeta.vendor}`}>
+                  <ModelVendorGlyph vendor={activeVendorMeta.vendor} size={24} />
                 </div>
                 <div>
                   <div class="mu-title-row">
-                    <h2>{flagship.name}</h2>
-                    <span class="badge">{flagship.version}</span>
-                    {flagship.recommended && <span class="tag tag-ok">官方主推</span>}
+                    <h2>{activeModelItem.name}</h2>
+                    <span class="badge">{activeModelItem.version}</span>
+                    <span class={`mu-vendor-pill is-${activeVendorMeta.vendor}`}>
+                      {activeVendorMeta.brandCn} 基座
+                    </span>
+                    {is4bActive ? (
+                      <span class="tag tag-ok">上下文增强</span>
+                    ) : (
+                      <span class="tag tag-ok">轻量全兼容</span>
+                    )}
+                    {(engine?.idleUnloadMinutes ?? 0) > 0 && (
+                      <span class="tag">空闲 {engine?.idleUnloadMinutes}m 释放显存</span>
+                    )}
                   </div>
                   <p class="muted">
-                    {flagship.notes || '面向 Rust 战局通信微调的中英俄三语离线翻译核心，低占用高保真保留人名与坐标'}
+                    {activeModelItem.notes || '面向 Rust 战局通信微调的离线翻译核心，低占用高保真保留人名与坐标'}
                   </p>
                 </div>
               </div>
@@ -495,36 +649,28 @@ export function ModelsUpgradeView({
               </span>
             </div>
 
-            <div class="mu-spec-grid">
+            <div class="mu-metrics-strip">
               <div class="mu-spec-cell">
-                <span>量化规格</span>
-                <b>{flagship.quant}</b>
-              </div>
-              <div class="mu-spec-cell">
-                <span>参数量</span>
-                <b>{flagship.params}</b>
-              </div>
-              <div class="mu-spec-cell">
-                <span>支持语种</span>
-                <b>中 / 英 / 俄</b>
-              </div>
-              <div class="mu-spec-cell">
-                <span>权重体积</span>
-                <b>{formatBytesGb(flagship.bytes || engine?.modelSizeBytes)}</b>
-              </div>
-              <div class="mu-spec-cell">
-                <span>SHA-256 摘要</span>
-                <b class="mono-num" title={flagship.sha256 || '待从网关拉取'}>
-                  {shaPrefix ? `${shaPrefix}…` : manifestErr ? '清单未拉取' : '获取中…'}
+                <span>量化 / 参数</span>
+                <b>
+                  {activeModelItem.quant} · {activeModelItem.params}
                 </b>
               </div>
               <div class="mu-spec-cell">
-                <span>运行延迟 / 内存</span>
-                <b>
+                <span>权重体积</span>
+                <b>{formatBytesGb(activeModelItem.bytes || engine?.modelSizeBytes)}</b>
+              </div>
+              <div class="mu-spec-cell">
+                <span>实时推理状态</span>
+                <b>{activeDeviceLabel}</b>
+              </div>
+              <div class="mu-spec-cell">
+                <span>延迟 / 内存</span>
+                <b class="mono-num">
                   {engine?.running
-                    ? `${engine.p50Ms > 0 ? `P50 ${engine.p50Ms}ms` : '待测速'} · ${engine.rssMb ? `${engine.rssMb} MB` : '运行中'}`
+                    ? `${engine.p50Ms > 0 ? `${engine.p50Ms}ms` : '待测速'} · ${engine.rssMb ? `${engine.rssMb} MB` : '运行中'}`
                     : engine?.installed
-                      ? '引擎已暂停'
+                      ? '已暂停 (0 MB)'
                       : '待部署'}
                 </b>
               </div>
@@ -576,28 +722,30 @@ export function ModelsUpgradeView({
 
             {/* 全套本机引擎控制按钮 */}
             <div class="mu-controls">
-              <button
-                type="button"
-                class={`btn ${!engine?.installed ? 'btn-primary' : 'btn-ghost'}`}
-                disabled={busy}
-                onClick={onDeployLocal}
-              >
-                <Icon name={engine?.installed ? 'refresh' : 'download'} size={15} />
-                {isDeploying ? t('mu.deployingBtn') : engine?.installed ? t('mu.reverifyBtn') : t('mu.deployBtn')}
-              </button>
+              {engine?.installed ? (
+                <button
+                  type="button"
+                  class={`btn ${engine.running ? 'btn-ghost' : 'btn-primary'}`}
+                  disabled={busy || engine.engineAvailable === false}
+                  onClick={onToggleLocalEngine}
+                >
+                  <Icon name="power" size={15} />
+                  {engine.running ? t('mu.stopEngine') : t('mu.startEngine')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void onDeployLocal(activeModelItem.id)}
+                >
+                  <Icon name="download" size={15} />
+                  {isDeploying ? t('mu.deployingBtn') : t('mu.deployBtn')}
+                </button>
+              )}
 
               {engine?.installed && (
                 <>
-                  <button
-                    type="button"
-                    class={`btn ${engine.running ? 'btn-ghost' : 'btn-primary'}`}
-                    disabled={busy || engine.engineAvailable === false}
-                    onClick={onToggleLocalEngine}
-                  >
-                    <Icon name="power" size={15} />
-                    {engine.running ? t('mu.stopEngine') : t('mu.startEngine')}
-                  </button>
-
                   <button
                     type="button"
                     class="btn btn-ghost"
@@ -618,12 +766,22 @@ export function ModelsUpgradeView({
                     {t('mu.restartBtn')}
                   </button>
 
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    disabled={busy}
+                    onClick={() => void onDeployLocal(activeModelItem.id)}
+                  >
+                    <Icon name="check" size={15} />
+                    {isDeploying ? t('mu.deployingBtn') : t('mu.reverifyBtn')}
+                  </button>
+
                   <div class="mu-remove-group">
                     <button
                       type="button"
                       class={`btn ${confirmRemove ? 'btn-danger-solid' : 'btn-text-danger'}`}
                       disabled={busy}
-                      onClick={handleRemove}
+                      onClick={() => handleRemove()}
                     >
                       <Icon name="trash" size={15} />
                       {confirmRemove ? t('mu.removeConfirm') : t('mu.removeBtn')}
@@ -639,33 +797,189 @@ export function ModelsUpgradeView({
             </div>
           </section>
 
+          {/* 中部：模型库横向双列展示（清晰对比 + 一键下载/切换） */}
+          <section class="card mu-card mu-stagger" style="--stagger-i:1">
+            <header class="card-head">
+              <h3 class="head-with-icon">
+                <Icon name="layers" size={16} />
+                {t('mu.roadmapTitle')}
+              </h3>
+              <span class="muted">节点 {hostLabel}</span>
+            </header>
+
+            {manifestErr && (
+              <div class="mu-inline-warn">
+                <span>无法读取远程清单（{manifestErr}）</span>
+                <button type="button" class="link-btn" onClick={() => loadModelsTab(false)}>
+                  重试
+                </button>
+              </div>
+            )}
+
+            <div class="mu-model-grid">
+              {catalogModels.map((item) => {
+                const isInstalled = installedSet.has(item.filename.toLowerCase());
+                const isCurrent =
+                  isInstalled &&
+                  ((activeFilename && activeFilename === item.filename.toLowerCase()) ||
+                    (engine?.activeModelId && engine.activeModelId.toLowerCase() === item.id.toLowerCase()));
+                const vendorMeta = resolveModelVendor(item);
+                return (
+                  <article
+                    key={item.id}
+                    class={`mu-model-tile is-vendor-${vendorMeta.vendor} ${isCurrent ? 'is-current' : isInstalled ? 'is-installed' : ''}`}
+                  >
+                    <div class="mu-model-tile-head">
+                      <div class="mu-title-row">
+                        <b>{item.name}</b>
+                        <span class="badge">{item.version}</span>
+                      </div>
+                      <div class="mu-model-badges">
+                        {item.recommended && <span class="tag tag-ok">主力推荐</span>}
+                        {!item.recommended && /v6-pro|tg4b|v4/i.test(item.id) && (
+                          <span class="tag tag-ok">满血旗舰</span>
+                        )}
+                        {isCurrent && (
+                          <span class="tag tag-ok">
+                            <Icon name="check" size={11} />
+                            当前使用
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 居中 3D 动态全息模型展示舞台（支持悬停倾斜与拖拽旋转） */}
+                    <ModelCoreStage
+                      vendorMeta={vendorMeta}
+                      paramsLabel={`${item.params} · ${item.quant}`}
+                      isCurrent={Boolean(isCurrent)}
+                      isRunning={Boolean(engine?.running)}
+                      pageActive={active && tab === 'models'}
+                    />
+
+                    {item.notes && <p class="mu-model-desc">{item.notes}</p>}
+
+                    <div class="mu-model-meta mono-num">
+                      <span>{item.params}</span>
+                      <span>{item.quant}</span>
+                      <span>{formatBytesGb(item.bytes)}</span>
+                      <span>{item.languages.join(' / ')}</span>
+                    </div>
+
+                    <div class="mu-model-foot">
+                      <span class="muted mono-num" title={item.sha256 || ''}>
+                        {item.sha256 ? `SHA ${item.sha256.slice(0, 10)}…` : '待校验'}
+                      </span>
+                      <div class="mu-release-actions">
+                        {isCurrent ? (
+                          <span class="muted" style="font-size:12px">已激活运行配置</span>
+                        ) : isInstalled ? (
+                          <>
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              disabled={busy}
+                              onClick={() => void handleSelectModel(item)}
+                            >
+                              <Icon name="zap" size={13} />
+                              一键切换
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-ghost"
+                              title={`卸载 ${item.filename}`}
+                              disabled={busy}
+                              onClick={() => handleRemove(item.filename)}
+                            >
+                              <Icon name="trash" size={13} />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            disabled={busy}
+                            onClick={() => void onDeployLocal(item.id)}
+                          >
+                            <Icon name="download" size={13} />
+                            下载并部署
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 下部：均衡双栏 — 左侧显存运行方案 + 右侧本机硬件实时监测 */}
           <div class="grid-2 mu-grid-2">
-            {/* 运行时与硬件环境卡 */}
-            <section class="card mu-card mu-stagger" style="--stagger-i:1">
+            <section class="card mu-card mu-stagger" style="--stagger-i:2">
               <header class="card-head">
                 <h3 class="head-with-icon">
                   <Icon name="cpu" size={16} />
                   {t('mu.runtimeTitle')}
                 </h3>
+                <span class="muted">512 上下文 · Q8 KV 省显存</span>
+              </header>
+
+              <div class="mu-profile-grid" role="radiogroup" aria-label={t('mu.computeModeLabel')}>
+                {COMPUTE_PROFILES.map((prof) => {
+                  const selected = computeMode === prof.value;
+                  return (
+                    <button
+                      key={prof.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={busy}
+                      class={`mu-profile-card ${selected ? 'is-selected' : ''}`}
+                      onClick={() => void handleComputeModeChange(prof.value)}
+                    >
+                      <div class="mu-profile-head">
+                        <b>{t(prof.titleKey)}</b>
+                        {prof.badge && <span class="tag tag-ok">{prof.badge}</span>}
+                      </div>
+                      <span class="mu-profile-vram mono-num">
+                        {is4bActive ? prof.vramHint4b : prof.vramHint18b}
+                      </span>
+                      <small>{prof.desc}</small>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div class="mu-idle-box">
+                <div class="mu-idle-row">
+                  <div>
+                    <span class="pref-label">{t('mu.idleUnloadLabel')}</span>
+                    <small class="muted" style="display:block;margin-top:2px">
+                      闲置超时自动释放显存，收到新消息无感热唤醒
+                    </small>
+                  </div>
+                  <Segmented
+                    size="sm"
+                    label={t('mu.idleUnloadLabel')}
+                    disabled={busy}
+                    value={idleUnloadValue}
+                    onChange={handleIdleUnloadChange}
+                    options={IDLE_UNLOAD_OPTIONS}
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section class="card mu-card mu-stagger" style="--stagger-i:3">
+              <header class="card-head">
+                <h3 class="head-with-icon">
+                  <Icon name="activity" size={16} />
+                  本机硬件与运行监测
+                </h3>
                 <span class={`tag ${engine?.engineAvailable === false ? 'tag-warn' : 'tag-ok'}`}>
                   {engine?.engineAvailable === false ? '引擎缺失' : 'llama-server 就绪'}
                 </span>
               </header>
-
-              <div class="pref-block">
-                <span class="pref-label">{t('mu.computeModeLabel')}</span>
-                <Segmented
-                  size="sm"
-                  label={t('mu.computeModeLabel')}
-                  disabled={busy}
-                  value={computeMode}
-                  onChange={handleComputeModeChange}
-                  options={[
-                    { value: 'gpu', label: t('mu.deviceGpu') },
-                    { value: 'cpu', label: t('mu.deviceCpu') },
-                  ]}
-                />
-              </div>
 
               {engine?.engineAvailable === false && (
                 <div class="mu-alert-box">
@@ -673,13 +987,13 @@ export function ModelsUpgradeView({
                   <div class="mu-alert-copy">
                     <b>未检测到 llama-server.exe</b>
                     <p>
-                      可点击右侧「一键配置环境」自动下载部署到 <code>%LOCALAPPDATA%\ScrapBox\engines\</code>
+                      可点击右侧前往「设置」一键自动下载部署推理引擎
                     </p>
                   </div>
                   {onOpenEnvSetup && (
                     <button type="button" class="btn btn-primary btn-sm" onClick={onOpenEnvSetup}>
-                      {envBusy ? <span class="spinner" /> : <Icon name="wrench" size={13} />}
-                      {envBusy ? `配置中 ${envSetup?.percent ?? 0}%` : '一键配置环境'}
+                      {envBusy ? <span class="spinner" /> : <Icon name="gear" size={13} />}
+                      {envBusy ? `配置中 ${envSetup?.percent ?? 0}%` : '打开设置配置'}
                     </button>
                   )}
                 </div>
@@ -701,18 +1015,24 @@ export function ModelsUpgradeView({
                   </b>
                 </div>
                 <div class="mu-kv-row">
-                  <span>推理服务监听</span>
-                  <code class="mono-num">127.0.0.1:{engine?.port ?? 18080}</code>
-                </div>
-                <div class="mu-kv-row">
-                  <span>模型文件路径</span>
-                  <code title={engine?.modelPath}>{engine?.modelPath || '%LOCALAPPDATA%\\ScrapBox\\models\\scrapbox-mt-v3-q5_k_m.gguf'}</code>
-                </div>
-                <div class="mu-kv-row">
                   <span>延迟指标</span>
                   <b class="mono-num">
                     {engine && engine.p50Ms > 0 ? `P50 ${engine.p50Ms}ms · P90 ${engine.p90Ms}ms` : '尚未测速'}
                   </b>
+                </div>
+                <div class="mu-kv-row">
+                  <span>推理服务监听</span>
+                  <code class="mono-num">127.0.0.1:{engine?.port ?? 18080}</code>
+                </div>
+                <div class="mu-kv-row">
+                  <span>SHA-256 摘要</span>
+                  <code class="mono-num" title={activeModelItem.sha256 || '待从网关拉取'}>
+                    {shaPrefix ? `${shaPrefix}…` : manifestErr ? '清单未拉取' : '获取中…'}
+                  </code>
+                </div>
+                <div class="mu-kv-row">
+                  <span>模型文件路径</span>
+                  <code title={engine?.modelPath}>{engine?.modelPath || '%LOCALAPPDATA%\\ScrapBox\\models\\scrapbox-mt-v3-q5_k_m.gguf'}</code>
                 </div>
                 {sysInfo && (
                   <>
@@ -735,78 +1055,16 @@ export function ModelsUpgradeView({
                   </>
                 )}
               </div>
-            </section>
 
-            {/* 模型版本线与后续训练路线 */}
-            <section class="card mu-card mu-stagger" style="--stagger-i:2">
-              <header class="card-head">
-                <h3 class="head-with-icon">
-                  <Icon name="layers" size={16} />
-                  {t('mu.roadmapTitle')}
-                </h3>
-                <span class="muted">节点 {hostLabel}</span>
-              </header>
-
-              {manifestErr && (
-                <div class="mu-inline-warn">
-                  <span>无法读取远程清单（{manifestErr}）</span>
-                  <button type="button" class="link-btn" onClick={() => loadModelsTab(false)}>
-                    重试
-                  </button>
+              {ROADMAP_ITEMS.length > 0 && (
+                <div class="mu-roadmap-inline">
+                  <span class="mu-roadmap-pill">
+                    <Icon name="sparkles" size={12} />
+                    {ROADMAP_ITEMS[0].version} · {ROADMAP_ITEMS[0].badge}
+                  </span>
+                  <span class="muted">{ROADMAP_ITEMS[0].title}</span>
                 </div>
               )}
-
-              <div class="mu-release-list">
-                {(manifest?.models?.length ? manifest.models : [flagship]).map((item) => {
-                  const isCurrent =
-                    engine?.installed &&
-                    (engine.modelPath.toLowerCase().includes(item.filename.toLowerCase()) ||
-                      item.id === flagship.id);
-                  return (
-                    <div key={item.id} class="mu-release-item is-available">
-                      <div class="mu-release-main">
-                        <div class="mu-title-row">
-                          <b>{item.name}</b>
-                          <span class="badge">{item.version}</span>
-                          <span class="tag">{item.quant}</span>
-                          <span class="tag">{item.params}</span>
-                        </div>
-                        <p class="muted">
-                          {item.languages.join(' / ')} · {formatBytesGb(item.bytes)}
-                          {item.sha256 ? ` · SHA-256 ${item.sha256.slice(0, 12)}…` : ''}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        class={`btn btn-sm ${isCurrent ? 'btn-ghost' : 'btn-primary'}`}
-                        disabled={busy}
-                        onClick={onDeployLocal}
-                      >
-                        <Icon name={isCurrent ? 'check' : 'download'} size={13} />
-                        {isCurrent ? '已部署' : '部署此版本'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div class="mu-roadmap-head">
-                <Icon name="sparkles" size={14} />
-                <span>后续训练路线</span>
-              </div>
-
-              <div class="mu-roadmap-list">
-                {ROADMAP_ITEMS.map((rm) => (
-                  <div key={rm.version} class="mu-roadmap-item">
-                    <div class="mu-title-row">
-                      <b>{rm.version}</b>
-                      <span class="tag">{rm.badge}</span>
-                    </div>
-                    <p class="mu-roadmap-title">{rm.title}</p>
-                    <small class="muted">{rm.desc}</small>
-                  </div>
-                ))}
-              </div>
             </section>
           </div>
         </div>

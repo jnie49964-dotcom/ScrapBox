@@ -13,6 +13,25 @@ const LOG_CAP = (v: number, ceiling: number) => {
   return Math.min(100, Math.round((Math.log10(v + 1) / Math.log10(ceiling + 1)) * 100));
 };
 
+/** 生成平滑闭合五维能力曲线路径（Catmull-Rom 转三次贝塞尔） */
+function smoothClosedPath(pts: Array<[number, number]>, tension = 0.2): string {
+  const n = pts.length;
+  if (n < 3) return '';
+  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n];
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % n];
+    const p3 = pts[(i + 2) % n];
+    const cp1x = p1[0] + (p2[0] - p0[0]) * tension;
+    const cp1y = p1[1] + (p2[1] - p0[1]) * tension;
+    const cp2x = p2[0] - (p3[0] - p1[0]) * tension;
+    const cp2y = p2[1] - (p3[1] - p1[1]) * tension;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  return `${d} Z`;
+}
+
 export function PlayerRadarChart({ p }: { p: PlayerStats }) {
   const rs = p.rustStats;
 
@@ -42,7 +61,11 @@ export function PlayerRadarChart({ p }: { p: PlayerStats }) {
   const exploreScore = rs ? LOG_CAP(exploreRaw, 1500) : LOG_CAP(p.hoursPlayed, 4000);
   const expScore = Math.min(
     100,
-    Math.round(LOG_CAP(p.hoursPlayed, 5000) * 0.7 + ((rs?.achievementsCount ?? 20) / 66) * 30)
+    Math.round(
+      LOG_CAP(p.hoursPlayed, 5000) * 0.55 +
+        ((rs?.achievementsCount ?? 20) / 66) * 20 +
+        exploreScore * 0.25
+    )
   );
 
   const axes = [
@@ -50,36 +73,44 @@ export function PlayerRadarChart({ p }: { p: PlayerStats }) {
     { label: '实战击杀', score: killScore },
     { label: '资源采集', score: gatherScore },
     { label: '建造工业', score: buildScore },
-    { label: '探索机动', score: exploreScore },
-    { label: '资历时长', score: expScore },
+    { label: '资历活跃', score: expScore },
   ];
 
-  const cx = 110;
-  const cy = 102;
+  const cx = 144;
+  const cy = 118;
   const radius = 66;
   const rings = [25, 50, 75, 100];
+  const stepDeg = 360 / axes.length; // 72°
 
   const pt = (idx: number, pct: number): [number, number] => {
-    const angle = (-90 + idx * 60) * (Math.PI / 180);
-    const r = (Math.max(8, pct) / 100) * radius;
+    const angle = (-90 + idx * stepDeg) * (Math.PI / 180);
+    const r = (Math.max(10, pct) / 100) * radius;
     return [cx + Math.cos(angle) * r, cy + Math.sin(angle) * r];
   };
 
-  const polyPoints = axes.map((a, i) => pt(i, a.score).map((n) => n.toFixed(1)).join(',')).join(' ');
+  const dataPts = axes.map((a, i) => pt(i, a.score));
+  const curvePath = smoothClosedPath(dataPts, 0.2);
   const avgScore = Math.round(axes.reduce((s, a) => s + a.score, 0) / axes.length);
 
   return (
     <section class="card viz-card">
       <header class="card-head">
-        <h3>综合战力雷达</h3>
+        <h3>五维能力曲线</h3>
         <span class="tag tag-ok mono-num">综合指数 {avgScore}</span>
       </header>
       <div class="radar-wrap">
-        <svg viewBox="0 0 220 206" class="radar-svg" role="img" aria-label="Rust 综合能力六维雷达图">
+        <svg viewBox="0 0 288 228" class="radar-svg" role="img" aria-label="Rust 五维能力曲线图">
+          <defs>
+            <radialGradient id="sbx-curve-fill" cx="50%" cy="50%" r="55%">
+              <stop offset="0%" stop-color="#e8743b" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="#e8743b" stop-opacity="0.10" />
+            </radialGradient>
+          </defs>
+
           {rings.map((rPct) => {
             const rPoints = axes
               .map((_, i) => {
-                const angle = (-90 + i * 60) * (Math.PI / 180);
+                const angle = (-90 + i * stepDeg) * (Math.PI / 180);
                 const r = (rPct / 100) * radius;
                 return `${(cx + Math.cos(angle) * r).toFixed(1)},${(cy + Math.sin(angle) * r).toFixed(1)}`;
               })
@@ -96,7 +127,7 @@ export function PlayerRadarChart({ p }: { p: PlayerStats }) {
           })}
 
           {axes.map((_, i) => {
-            const angle = (-90 + i * 60) * (Math.PI / 180);
+            const angle = (-90 + i * stepDeg) * (Math.PI / 180);
             const x2 = cx + Math.cos(angle) * radius;
             const y2 = cy + Math.sin(angle) * radius;
             return (
@@ -112,23 +143,26 @@ export function PlayerRadarChart({ p }: { p: PlayerStats }) {
             );
           })}
 
-          <polygon
-            points={polyPoints}
-            fill="rgba(232, 116, 59, 0.24)"
+          <path
+            d={curvePath}
+            fill="url(#sbx-curve-fill)"
             stroke="#e8743b"
-            stroke-width="2"
+            stroke-width="2.2"
             stroke-linejoin="round"
           />
 
           {axes.map((a, i) => {
-            const [x, y] = pt(i, a.score);
-            const angle = (-90 + i * 60) * (Math.PI / 180);
-            const lx = cx + Math.cos(angle) * (radius + 20);
-            const ly = cy + Math.sin(angle) * (radius + 18);
-            const anchor = Math.abs(Math.cos(angle)) < 0.25 ? 'middle' : Math.cos(angle) > 0 ? 'start' : 'end';
+            const [x, y] = dataPts[i];
+            const angle = (-90 + i * stepDeg) * (Math.PI / 180);
+            const cosA = Math.cos(angle);
+            const sinA = Math.sin(angle);
+            const labelDist = i === 0 ? radius + 18 : radius + 16;
+            const lx = cx + cosA * labelDist;
+            const ly = cy + sinA * (labelDist + (sinA > 0.5 ? 4 : 0));
+            const anchor = Math.abs(cosA) < 0.2 ? 'middle' : cosA > 0 ? 'start' : 'end';
             return (
               <g key={a.label}>
-                <circle cx={x.toFixed(1)} cy={y.toFixed(1)} r="3.4" fill="#f29462" stroke="#1c1c1a" stroke-width="1.2" />
+                <circle cx={x.toFixed(1)} cy={y.toFixed(1)} r="3.6" fill="#f29462" stroke="#1c1c1a" stroke-width="1.4" />
                 <text x={lx.toFixed(1)} y={ly.toFixed(1)} text-anchor={anchor} dominant-baseline="middle" class="radar-axis-label">
                   {a.label}
                 </text>

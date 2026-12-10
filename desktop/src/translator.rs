@@ -1516,10 +1516,11 @@ impl TranslatorService {
             req.ds_policy.as_deref().unwrap_or(&cfg.ds_policy)
         };
         let custom_policy = req.custom_policy.as_deref().unwrap_or(&cfg.custom_policy);
+        let active_model_tag = self.engine.active_model_filename();
         let policy_tag = match mode {
-            "hybrid" => format!("hybrid:{ds_policy}"),
-            "custom" => format!("custom:{custom_policy}"),
-            _ => "local".to_string(),
+            "hybrid" => format!("hybrid:{ds_policy}:{active_model_tag}"),
+            "custom" => format!("custom:{custom_policy}:{active_model_tag}"),
+            _ => format!("local:{active_model_tag}"),
         };
         let cache_key = build_translate_cache_key(
             &policy_tag,
@@ -1651,7 +1652,7 @@ impl TranslatorService {
                                     translated_text: local_text,
                                     source_lang: local_res.source_lang,
                                     target_lang: local_res.target_lang,
-                                    route: "local_v3".to_string(),
+                                    route: local_res.route,
                                     latency_ms: local_res.latency_ms,
                                     p_cloud: local_res.p_cloud,
                                     fallback_used: false,
@@ -1678,7 +1679,7 @@ impl TranslatorService {
                                         translated_text: local_text,
                                         source_lang: local_res.source_lang,
                                         target_lang: local_res.target_lang,
-                                        route: "local_v3".to_string(),
+                                        route: local_res.route,
                                         latency_ms: local_res.latency_ms,
                                         p_cloud: local_res.p_cloud,
                                         fallback_used: false,
@@ -1708,7 +1709,7 @@ impl TranslatorService {
                                     translated_text: local_text,
                                     source_lang: local_res.source_lang,
                                     target_lang: local_res.target_lang,
-                                    route: "local_v3".to_string(),
+                                    route: local_res.route,
                                     latency_ms: local_res.latency_ms,
                                     p_cloud: local_res.p_cloud,
                                     fallback_used: false,
@@ -1780,7 +1781,7 @@ impl TranslatorService {
                                 translated_text: local_text,
                                 source_lang: local_res.source_lang,
                                 target_lang: local_res.target_lang,
-                                route: "local_v3".to_string(),
+                                route: local_res.route,
                                 latency_ms: local_res.latency_ms,
                                 p_cloud: local_res.p_cloud,
                                 fallback_used: false,
@@ -1810,7 +1811,7 @@ impl TranslatorService {
                                         translated_text: local_text,
                                         source_lang: local_res.source_lang,
                                         target_lang: local_res.target_lang,
-                                        route: "local_v3".to_string(),
+                                        route: local_res.route,
                                         latency_ms: local_res.latency_ms,
                                         p_cloud: local_res.p_cloud,
                                         fallback_used: false,
@@ -2069,7 +2070,8 @@ mod tests {
 
         // 缓存写入与命中验证（未过质检的不应命中缓存）
         let opts = TranslateOptions::default();
-        let key = build_translate_cache_key("hybrid:smart", "auto", "zh-CN", &opts, "take bed and come");
+        let active_tag = format!("hybrid:smart:{}", svc.engine.active_model_filename());
+        let key = build_translate_cache_key(&active_tag, "auto", "zh-CN", &opts, "take bed and come");
         svc.put_cached(
             key,
             CachedTranslation {

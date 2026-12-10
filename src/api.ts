@@ -4,19 +4,29 @@ import type {
   BotConfig,
   BotStatusResponse,
   ClanMessage,
+  ComputeMode,
   CustomApiPolicy,
   CustomApiTestResult,
   DeployProgress,
+  DesktopAppSettings,
   DsRoutePolicy,
   EnvSetupProgress,
   GameWatchStatus,
   GatewayStatus,
   LocalEngineStatus,
+  MidiLoopMode,
+  MidiOverviewResponse,
+  MidiPlaybackStatus,
+  MidiSongInfo,
+  MinimapConfig,
+  MinimapStatusSnapshot,
   ModelManifestResponse,
   ModelReleaseItem,
   PlayerStats,
   PushListenStatus,
+  RenderMode,
   RustItemCatalogEntry,
+  RustPlusArchiveSummary,
   RustPlusState,
   SavedRustServer,
   SendChannel,
@@ -46,7 +56,7 @@ declare global {
   }
 }
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.3';
 
 export function isTauriRuntime(): boolean {
   return Boolean(typeof window !== 'undefined' && window.__TAURI_INTERNALS__?.invoke);
@@ -138,9 +148,13 @@ const mockState = {
   engine: {
     installed: true,
     running: true,
-    computeMode: 'gpu',
-    activeDevice: 'gpu',
-    modelName: 'ScrapBox-MT-1.8B-v3',
+    computeMode: 'balanced',
+    activeDevice: 'balanced',
+    activeModelId: 'scrapbox-mt-v3-q5_k_m',
+    modelFamily: 'hymt',
+    installedModels: ['scrapbox-mt-v3-q5_k_m.gguf'],
+    idleUnloadMinutes: 0,
+    modelName: 'ScrapBox v1.0 Lite (1.8B)',
     quant: 'Q5_K_M',
     enginePath: '%LOCALAPPDATA%\\ScrapBox\\engines\\llama-server.exe',
     modelPath: '%LOCALAPPDATA%\\ScrapBox\\models\\scrapbox-mt-v3-q5_k_m.gguf',
@@ -163,7 +177,16 @@ const mockState = {
     camerasEnabled: true,
     clanTag: 'SBX',
     clanName: 'ScrapBox Squad',
-    clanMemberCount: 5,
+    clanMemberCount: 7,
+    clanMembers: [
+      { steamId: '76561198011223344', name: 'Kestrel', roleName: 'Leader', rank: 1, isOnline: true, isInTeam: true, grid: 'M14' },
+      { steamId: '76561198055667788', name: 'Mirek', roleName: 'Officer', rank: 2, isOnline: true, isInTeam: true, grid: 'M14' },
+      { steamId: '76561198099887766', name: 'Nadia', roleName: 'Member', rank: 3, isOnline: true, isInTeam: true, grid: 'K12' },
+      { steamId: '76561198044332211', name: 'Vortex', roleName: 'Member', rank: 3, isOnline: true, isInTeam: true, grid: 'L15' },
+      { steamId: '76561198077119900', name: 'Riven', roleName: 'Member', rank: 3, isOnline: false, isInTeam: true, grid: 'H19' },
+      { steamId: '76561198066445522', name: 'Boreal', roleName: 'Officer', rank: 2, isOnline: true, isInTeam: false },
+      { steamId: '76561198033118899', name: 'Asher', roleName: 'Member', rank: 3, isOnline: false, isInTeam: false },
+    ],
     activeEvents: [
       { kind: 'cargo', grid: 'M22', label: '货船' },
       { kind: 'crate', grid: '大油井', label: '密码箱' },
@@ -881,20 +904,22 @@ export async function adminControlGateway(
   };
 }
 
-/** 规范化模型发布条目：默认基础模型统一展示为 ScrapBox v1.0 */
+/** 规范化模型发布条目：兼容 ScrapBox v1.0 Lite (1.8B) 与 v2.0 Pro (4B) 多模型清单 */
 function normalizeModelItem(raw: Partial<ModelReleaseItem>, index: number): ModelReleaseItem {
   const id = String(raw.id || raw.filename || `model-${index}`);
   const filename = String(raw.filename || '');
   const isDefaultV1 = /scrapbox-mt-v3-q5_k_m/i.test(id) || /scrapbox-mt-v3-q5_k_m/i.test(filename);
+  const isTg4bV2 = /tg4b|translategemma|v4/i.test(id) || /tg4b|translategemma|v4/i.test(filename);
   const rawName = typeof raw.name === 'string' ? raw.name.trim() : '';
   const rawVersion = typeof raw.version === 'string' ? raw.version.trim() : '';
-  const hasExplicitNewerMeta = !isDefaultV1 && Boolean(rawName && rawVersion);
 
-  const name = hasExplicitNewerMeta ? rawName : isDefaultV1 ? 'ScrapBox v1.0' : rawName || 'ScrapBox v1.0';
-  const version = hasExplicitNewerMeta ? rawVersion : isDefaultV1 ? 'v1.0' : rawVersion || 'v1.0';
+  const name = rawName || (isTg4bV2 ? 'ScrapBox v2.0 Pro (4B)' : isDefaultV1 ? 'ScrapBox v1.0 Lite (1.8B)' : `ScrapBox Model #${index + 1}`);
+  const version = rawVersion || (isTg4bV2 ? 'v2.0' : 'v1.0');
   const langs = Array.isArray(raw.languages) && raw.languages.length > 0
     ? raw.languages.map((item) => String(item))
-    : ['中文', 'English', 'Русский'];
+    : isTg4bV2
+      ? ['中文', 'English', 'Русский', '日本語', '한국어']
+      : ['中文', 'English', 'Русский'];
 
   return {
     id,
@@ -904,8 +929,8 @@ function normalizeModelItem(raw: Partial<ModelReleaseItem>, index: number): Mode
     url: String(raw.url || ''),
     bytes: Number.isFinite(Number(raw.bytes)) ? Number(raw.bytes) : 0,
     sha256: String(raw.sha256 || ''),
-    quant: typeof raw.quant === 'string' && raw.quant.trim() ? raw.quant.trim() : 'Q5_K_M',
-    params: typeof raw.params === 'string' && raw.params.trim() ? raw.params.trim() : '1.8B',
+    quant: typeof raw.quant === 'string' && raw.quant.trim() ? raw.quant.trim() : isTg4bV2 ? 'Q4_K_M' : 'Q5_K_M',
+    params: typeof raw.params === 'string' && raw.params.trim() ? raw.params.trim() : isTg4bV2 ? '4B' : '1.8B',
     languages: langs,
     recommended: raw.recommended !== undefined ? Boolean(raw.recommended) : isDefaultV1,
     notes: typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : undefined,
@@ -1076,30 +1101,71 @@ export async function benchLocalEngine(): Promise<LocalEngineStatus> {
   return body;
 }
 
-/** 切换本地推理设备（gpu 加速 / 仅 cpu 零显存占用） */
-export async function setLocalEngineComputeMode(computeMode: 'gpu' | 'cpu'): Promise<LocalEngineStatus> {
+/** 切换本地推理运行方案（gpu 全速 / balanced 均衡保帧 / igpu 核显零独显 / cpu 纯 CPU）与空闲释放分钟数 */
+export async function setLocalEngineComputeMode(
+  computeMode: ComputeMode,
+  idleUnloadMinutes?: number
+): Promise<LocalEngineStatus> {
   if (isTauriRuntime()) {
-    return invokeTauri<LocalEngineStatus>('set_local_engine_compute_mode', { computeMode });
+    return invokeTauri<LocalEngineStatus>('set_local_engine_compute_mode', { computeMode, idleUnloadMinutes });
   }
   if (!isDesktopApp()) {
     mockState.engine = {
       ...mockState.engine,
       computeMode,
+      idleUnloadMinutes: idleUnloadMinutes ?? mockState.engine.idleUnloadMinutes ?? 0,
       activeDevice: mockState.engine.running ? computeMode : 'idle',
     };
     return mockState.engine;
+  }
+  const payload: Record<string, unknown> = { computeMode };
+  if (typeof idleUnloadMinutes === 'number' && Number.isFinite(idleUnloadMinutes)) {
+    payload.idleUnloadMinutes = Math.max(0, Math.min(60, Math.round(idleUnloadMinutes)));
   }
   const res = await fetchWithTimeout(
     '/api/local-engine/compute-mode',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ computeMode }),
+      body: JSON.stringify(payload),
     },
-    35_000
+    45_000
   );
   const body = (await res.json().catch(() => ({}))) as LocalEngineStatus & { error?: string };
-  if (!res.ok) throw new Error(body.error || '切换推理设备模式失败');
+  if (!res.ok) throw new Error(body.error || '切换推理运行方案失败');
+  mockState.engine = body;
+  return body;
+}
+
+/** 切换已安装的本地模型（按 modelId 或 .gguf 文件名）并平滑重启引擎生效 */
+export async function selectLocalModel(modelIdOrFilename: string): Promise<LocalEngineStatus> {
+  if (isTauriRuntime()) {
+    return invokeTauri<LocalEngineStatus>('select_local_model', { modelId: modelIdOrFilename });
+  }
+  if (!isDesktopApp()) {
+    const clean = modelIdOrFilename.replace(/\.gguf$/i, '');
+    const is4b = /tg4b|v4/i.test(clean);
+    mockState.engine = {
+      ...mockState.engine,
+      activeModelId: clean,
+      modelFamily: is4b ? 'translategemma' : 'hymt',
+      modelName: is4b ? 'ScrapBox v2.0 Pro (4B)' : 'ScrapBox v1.0 Lite (1.8B)',
+      quant: is4b ? 'Q4_K_M' : 'Q5_K_M',
+      modelPath: `%LOCALAPPDATA%\\ScrapBox\\models\\${clean}.gguf`,
+    };
+    return mockState.engine;
+  }
+  const res = await fetchWithTimeout(
+    '/api/local-engine/select-model',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: modelIdOrFilename }),
+    },
+    45_000
+  );
+  const body = (await res.json().catch(() => ({}))) as LocalEngineStatus & { error?: string };
+  if (!res.ok) throw new Error(body.error || '切换本地模型失败');
   mockState.engine = body;
   return body;
 }
@@ -1181,9 +1247,16 @@ export async function cancelLocalDeploy(): Promise<DeployProgress> {
   return (await res.json()) as DeployProgress;
 }
 
-export async function removeLocalModel(): Promise<LocalEngineStatus> {
-  if (isTauriRuntime()) return invokeTauri<LocalEngineStatus>('remove_local_model');
-  const res = await fetchWithTimeout('/api/local-engine/model', { method: 'DELETE' }, 8000);
+export async function removeLocalModel(filename?: string): Promise<LocalEngineStatus> {
+  if (isTauriRuntime()) return invokeTauri<LocalEngineStatus>('remove_local_model', { filename });
+  const init: RequestInit = filename
+    ? {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename }),
+      }
+    : { method: 'DELETE' };
+  const res = await fetchWithTimeout('/api/local-engine/model', init, 8000);
   const body = (await res.json().catch(() => ({}))) as LocalEngineStatus & { error?: string };
   if (!res.ok) throw new Error(body.error || '删除本地模型失败');
   mockState.engine = body;
@@ -1192,11 +1265,12 @@ export async function removeLocalModel(): Promise<LocalEngineStatus> {
 
 export async function deployLocalFromManifest(
   onProgress: (p: DeployProgress) => void,
-  gatewayUrl?: string
+  gatewayUrl?: string,
+  modelId?: string
 ): Promise<{ status: LocalEngineStatus; cancelled: boolean }> {
   if (isTauriRuntime()) {
     onProgress({ stage: 'downloading', percent: 35, detail: '正在从托管清单拉取资产...' });
-    const res = await invokeTauri<LocalEngineStatus>('deploy_local_from_manifest');
+    const res = await invokeTauri<LocalEngineStatus>('deploy_local_from_manifest', { modelId });
     onProgress({ stage: 'ready', percent: 100, detail: 'SHA-256 校验通过，引擎就绪' });
     return { status: res, cancelled: false };
   }
@@ -1207,7 +1281,7 @@ export async function deployLocalFromManifest(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gatewayUrl: base }),
+      body: JSON.stringify(modelId ? { gatewayUrl: base, modelId } : { gatewayUrl: base }),
     },
     5000
   );
@@ -1473,6 +1547,7 @@ const PREVIEW_CATALOG: RustItemCatalogEntry[] = [
 let previewBotConfig: BotConfig = {
   enabled: true,
   channel: 'team',
+  broadcastLang: 'zh+en',
   commandPrefix: '!',
   messagePrefix: '[SBX]',
   commands: {
@@ -1484,6 +1559,8 @@ let previewBotConfig: BotConfig = {
     eventsAlias: 'events',
     teamEnabled: true,
     teamAlias: 'team',
+    afkEnabled: true,
+    afkAlias: 'gj',
     shopEnabled: true,
     shopAlias: 'shop',
     translateEnabled: true,
@@ -1558,7 +1635,7 @@ export async function saveRustPlusBotConfig(config: BotConfig): Promise<BotConfi
 }
 
 export async function sendRustPlusBotTest(payload: {
-  kind: 'server' | 'time' | 'events' | 'team' | 'custom';
+  kind: 'server' | 'time' | 'events' | 'team' | 'afk' | 'custom';
   message?: string;
   channel?: SendChannel;
 }): Promise<{ ok: boolean; sentText: string; channel: string }> {
@@ -2135,7 +2212,7 @@ export async function translateText(
         translatedText: '',
         sourceLang: resolvedSource,
         targetLang: resolvedTarget,
-        route: 'local_v3',
+        route: (body.route as TranslateRoute) || 'local_v3',
         latencyMs,
         pCloud: 0,
         fallbackUsed: false,
@@ -2150,7 +2227,7 @@ export async function translateText(
       translatedText: body.translatedText,
       sourceLang: body.sourceLang || (hasCyrillic ? 'ru' : hasZh ? 'zh' : 'en'),
       targetLang: body.targetLang || resolvedTarget,
-      route: 'local_v3',
+      route: (body.route as TranslateRoute) || 'local_v3',
       latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : latencyMs,
       pCloud: 0,
       fallbackUsed: false,
@@ -2374,4 +2451,395 @@ export async function lookupPlayer(query: string): Promise<PlayerStats> {
   }
 
   throw gatewayErr || new LookupError('network', '查询失败，请检查网络连接后重试');
+}
+
+/** 重启桌面端进程（用于切换软件渲染模式后立即生效） */
+export function restartDesktopApp(): boolean {
+  return desktopWindowAction('app:restart');
+}
+
+/** 读取桌面端全局设置（软件渲染模式与 Rust+ 数据储存目录） */
+export async function getDesktopAppSettings(): Promise<DesktopAppSettings> {
+  if (!isDesktopApp()) {
+    return {
+      renderMode: 'hybrid',
+      activeRenderMode: 'hybrid',
+      restartRequired: false,
+      archiveEnabled: true,
+      archiveDir: '',
+      defaultArchiveDir: '%LOCALAPPDATA%\\ScrapBox\\rustplus-archive',
+      effectiveArchiveDir: '%LOCALAPPDATA%\\ScrapBox\\rustplus-archive',
+    };
+  }
+  const res = await fetch('/api/app-settings', { cache: 'no-store' });
+  if (!res.ok) throw new Error('读取桌面端设置失败');
+  return (await res.json()) as DesktopAppSettings;
+}
+
+/** 更新桌面端全局设置（软件渲染模式与 Rust+ 数据储存目录） */
+export async function saveDesktopAppSettings(patch: {
+  renderMode?: RenderMode;
+  archiveEnabled?: boolean;
+  archiveDir?: string;
+}): Promise<DesktopAppSettings> {
+  if (!isDesktopApp()) {
+    return {
+      renderMode: patch.renderMode ?? 'hybrid',
+      activeRenderMode: 'hybrid',
+      restartRequired: Boolean(patch.renderMode && patch.renderMode !== 'hybrid'),
+      archiveEnabled: patch.archiveEnabled ?? true,
+      archiveDir: patch.archiveDir ?? '',
+      defaultArchiveDir: '%LOCALAPPDATA%\\ScrapBox\\rustplus-archive',
+      effectiveArchiveDir: patch.archiveDir || '%LOCALAPPDATA%\\ScrapBox\\rustplus-archive',
+    };
+  }
+  const res = await fetch('/api/app-settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json().catch(() => ({}))) as DesktopAppSettings & { error?: string };
+  if (!res.ok) throw new Error(data.error || '保存设置失败');
+  return data;
+}
+
+/** 获取 Rust+ 本地储存档案摘要与最近记录 */
+export async function getRustPlusArchive(): Promise<RustPlusArchiveSummary> {
+  if (!isDesktopApp()) {
+    return {
+      enabled: true,
+      dir: '%LOCALAPPDATA%\\ScrapBox\\rustplus-archive',
+      filePath: '%LOCALAPPDATA%\\ScrapBox\\rustplus-archive\\rustplus-events.jsonl',
+      fileSizeBytes: 0,
+      totalCount: 0,
+      counts: { death: 0, respawn: 0, online: 0, offline: 0, event: 0, chat: 0, snapshot: 0 },
+      recent: [],
+    };
+  }
+  const res = await fetch('/api/rustplus/archive', { cache: 'no-store' });
+  if (!res.ok) throw new Error('读取 Rust+ 储存记录失败');
+  return (await res.json()) as RustPlusArchiveSummary;
+}
+
+/** 在 Windows 资源管理器中打开 Rust+ 数据储存目录 */
+export async function openRustPlusArchiveDir(): Promise<string> {
+  if (!isDesktopApp()) return '';
+  const res = await fetch('/api/rustplus/archive/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = (await res.json().catch(() => ({}))) as { dir?: string; error?: string };
+  if (!res.ok) throw new Error(data.error || '打开目录失败');
+  return data.dir || '';
+}
+
+/** 清空 Rust+ 本地储存记录 */
+export async function clearRustPlusArchive(): Promise<RustPlusArchiveSummary> {
+  if (!isDesktopApp()) return getRustPlusArchive();
+  const res = await fetch('/api/rustplus/archive/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error('清空储存记录失败');
+  return (await res.json()) as RustPlusArchiveSummary;
+}
+
+/* ---------------- Rust 乐器自动演奏（实时 MIDI + 原生曲库） ---------------- */
+
+const MOCK_MIDI_OVERVIEW: MidiOverviewResponse = {
+  ok: true,
+  devices: [
+    { id: 0, name: 'Microsoft GS Wavetable Synth', isVirtual: false, isSynth: true },
+  ],
+  hasVirtualPort: false,
+  rustInstrumentsDir: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Rust\\instruments',
+  customRustDir: '',
+  songs: [],
+  playback: {
+    playing: false,
+    paused: false,
+    songId: null,
+    songTitle: null,
+    positionMs: 0,
+    durationMs: 0,
+    deviceId: 0,
+    deviceName: 'Microsoft GS Wavetable Synth',
+    speed: 1,
+    transpose: 0,
+    loopMode: 'none',
+    clampRustRange: true,
+    enabledTracks: [],
+    error: null,
+  },
+};
+
+export async function getMidiOverview(rescan = false): Promise<MidiOverviewResponse> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW;
+  const res = await fetch(rescan ? '/api/midi/rescan' : '/api/midi/overview', {
+    method: rescan ? 'POST' : 'GET',
+    headers: rescan ? { 'Content-Type': 'application/json' } : undefined,
+    body: rescan ? '{}' : undefined,
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error('读取乐器演奏台状态失败');
+  return (await res.json()) as MidiOverviewResponse;
+}
+
+export async function getMidiPlaybackStatus(): Promise<MidiPlaybackStatus> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW.playback;
+  const res = await fetch('/api/midi/status', { cache: 'no-store' });
+  if (!res.ok) throw new Error('读取演奏进度失败');
+  return (await res.json()) as MidiPlaybackStatus;
+}
+
+export async function playMidiSong(opts: {
+  songId: string;
+  startMs?: number;
+  enabledTracks?: number[];
+  deviceId?: number;
+}): Promise<MidiPlaybackStatus> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW.playback;
+  const res = await fetch('/api/midi/play', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const data = (await res.json().catch(() => ({}))) as MidiPlaybackStatus & { error?: string };
+  if (!res.ok) throw new Error(data.error || '启动演奏失败');
+  return data;
+}
+
+export async function togglePauseMidi(): Promise<MidiPlaybackStatus> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW.playback;
+  const res = await fetch('/api/midi/pause', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error('暂停/继续失败');
+  return (await res.json()) as MidiPlaybackStatus;
+}
+
+export async function stopMidiPlayback(): Promise<MidiPlaybackStatus> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW.playback;
+  const res = await fetch('/api/midi/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error('停止演奏失败');
+  return (await res.json()) as MidiPlaybackStatus;
+}
+
+export async function seekMidiPlayback(positionMs: number): Promise<MidiPlaybackStatus> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW.playback;
+  const res = await fetch('/api/midi/seek', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ positionMs: Math.max(0, Math.round(positionMs)) }),
+  });
+  const data = (await res.json().catch(() => ({}))) as MidiPlaybackStatus & { error?: string };
+  if (!res.ok) throw new Error(data.error || '跳转进度失败');
+  return data;
+}
+
+export async function updateMidiSettings(patch: {
+  deviceId?: number;
+  speed?: number;
+  transpose?: number;
+  loopMode?: MidiLoopMode;
+  clampRustRange?: boolean;
+  enabledTracks?: number[];
+  customRustDir?: string;
+}): Promise<MidiOverviewResponse> {
+  if (!isDesktopApp()) return MOCK_MIDI_OVERVIEW;
+  const res = await fetch('/api/midi/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error('更新演奏设置失败');
+  return (await res.json()) as MidiOverviewResponse;
+}
+
+export async function importMidiFile(
+  filename: string,
+  dataBase64: string
+): Promise<{ song: MidiSongInfo; overview: MidiOverviewResponse }> {
+  const res = await fetch('/api/midi/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, dataBase64 }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    song?: MidiSongInfo;
+    overview?: MidiOverviewResponse;
+    error?: string;
+  };
+  if (!res.ok || !data.song || !data.overview) {
+    throw new Error(data.error || '导入 MIDI 文件失败');
+  }
+  return { song: data.song, overview: data.overview };
+}
+
+export async function deleteMidiSong(songId: string): Promise<MidiOverviewResponse> {
+  const res = await fetch('/api/midi/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ songId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as MidiOverviewResponse & { error?: string };
+  if (!res.ok) throw new Error(data.error || '删除曲目失败');
+  return data;
+}
+
+export async function exportMidiToRust(opts: {
+  songId: string;
+  enabledTracks?: number[];
+  customName?: string;
+}): Promise<{ exportName: string; filePath: string; overview: MidiOverviewResponse }> {
+  const res = await fetch('/api/midi/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    exportName?: string;
+    filePath?: string;
+    overview?: MidiOverviewResponse;
+    error?: string;
+  };
+  if (!res.ok || !data.exportName || !data.overview) {
+    throw new Error(data.error || '导出到 Rust 乐器目录失败');
+  }
+  return { exportName: data.exportName, filePath: data.filePath || '', overview: data.overview };
+}
+
+export async function openRustInstrumentsDir(): Promise<string> {
+  const res = await fetch('/api/midi/open-rust-dir', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = (await res.json().catch(() => ({}))) as { dir?: string; error?: string };
+  if (!res.ok) throw new Error(data.error || '打开目录失败');
+  return data.dir || '';
+}
+
+/** 一键调起内置 loopMIDI 安装器，或直接启动已安装的 loopMIDI */
+export async function setupLoopMidi(): Promise<{
+  action: 'launched' | 'installer_started';
+  message: string;
+  overview: MidiOverviewResponse;
+}> {
+  if (!isDesktopApp()) {
+    return {
+      action: 'installer_started',
+      message: '浏览器预览模式无法调用本地安装器',
+      overview: MOCK_MIDI_OVERVIEW,
+    };
+  }
+  const res = await fetch('/api/midi/setup-loopmidi', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    action?: 'launched' | 'installer_started';
+    message?: string;
+    overview?: MidiOverviewResponse;
+    error?: string;
+  };
+  if (!res.ok || !data.overview) {
+    throw new Error(data.error || '启动内置 loopMIDI 失败');
+  }
+  return {
+    action: data.action ?? 'installer_started',
+    message: data.message || '已启动 loopMIDI',
+    overview: data.overview,
+  };
+}
+
+/* ---------------- Rust+ 置顶透明战术小地图 API ---------------- */
+
+const DEFAULT_MINIMAP_CONFIG: MinimapConfig = {
+  enabled: false,
+  onlyInGame: true,
+  anchor: 'top-right',
+  shape: 'circle',
+  mapStyle: 'native',
+  followPlayer: true,
+  sizePct: 22,
+  zoom: 5.5,
+  opacity: 88,
+  showGrid: true,
+  showMonuments: true,
+  showNames: true,
+  showEvents: true,
+  showVending: false,
+  showFooter: true,
+  hideOnBigMap: true,
+  fadeOnCursor: true,
+  fadeOnAds: false,
+};
+
+let previewMinimapCfg: MinimapConfig = { ...DEFAULT_MINIMAP_CONFIG };
+
+export async function getMinimapStatus(): Promise<MinimapStatusSnapshot> {
+  if (!isDesktopApp()) {
+    return {
+      config: previewMinimapCfg,
+      overlayVisible: previewMinimapCfg.enabled,
+      gameForeground: false,
+      mapLoaded: false,
+      mapWidth: 0,
+      mapHeight: 0,
+      monumentCount: 0,
+      targetResolution: '1920x1080',
+      overlaySizePx: Math.round(1080 * (previewMinimapCfg.sizePct / 100)),
+      lastError: null,
+    };
+  }
+  const res = await fetchWithTimeout('/api/minimap/status', { method: 'GET' }, 4000);
+  if (!res.ok) throw new Error('无法读取小地图状态');
+  return (await res.json()) as MinimapStatusSnapshot;
+}
+
+export async function saveMinimapConfig(config: MinimapConfig): Promise<MinimapStatusSnapshot> {
+  if (!isDesktopApp()) {
+    previewMinimapCfg = { ...config };
+    return getMinimapStatus();
+  }
+  const res = await fetchWithTimeout(
+    '/api/minimap/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    },
+    5000
+  );
+  const data = (await res.json().catch(() => ({}))) as MinimapStatusSnapshot & { error?: string };
+  if (!res.ok) throw new Error(data.error || '保存小地图配置失败');
+  return data;
+}
+
+export async function refreshMinimapTerrain(force = true): Promise<MinimapStatusSnapshot> {
+  if (!isDesktopApp()) {
+    return getMinimapStatus();
+  }
+  const res = await fetchWithTimeout(
+    '/api/minimap/refresh-map',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force }),
+    },
+    18000
+  );
+  const data = (await res.json().catch(() => ({}))) as MinimapStatusSnapshot & { error?: string };
+  if (!res.ok) throw new Error(data.error || '拉取 Rust+ 地图失败');
+  return data;
 }

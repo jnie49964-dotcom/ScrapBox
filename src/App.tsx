@@ -5,6 +5,7 @@ import {
   getEnvSetupProgress,
   getLocalDeployProgress,
   getLocalEngineStatus,
+  getMinimapStatus,
   getRustPlusState,
   getSystemInfo,
   getTranslateBackendConfig,
@@ -23,7 +24,10 @@ import { BotView } from './components/BotView';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { EnvSetupModal } from './components/EnvSetupModal';
 import { Icon, type IconName } from './components/Icon';
+import { InstrumentView } from './components/InstrumentView';
+import { MinimapView } from './components/MinimapView';
 import { ModelsUpgradeView } from './components/ModelsUpgradeView';
+import { OnboardingModal } from './components/OnboardingModal';
 import { PlayerView } from './components/PlayerView';
 import { RustPlusView } from './components/RustPlusView';
 import { TitleBar } from './components/TitleBar';
@@ -31,7 +35,13 @@ import { ToastStack } from './components/Toast';
 import { TranslateView, type TranslationEntry } from './components/TranslateView';
 import { CHANNEL_LABEL } from './format';
 import { type I18nKey, useUiLang } from './i18n';
-import { hasSavedSettings, loadSettings, saveSettings } from './store';
+import {
+  hasSavedSettings,
+  hasSeenOnboarding,
+  loadSettings,
+  markOnboardingSeen,
+  saveSettings,
+} from './store';
 import type {
   DeployProgress,
   EnvSetupProgress,
@@ -48,13 +58,15 @@ import type {
 
 const NAV: Array<{ id: View; icon: IconName; labelKey: I18nKey }> = [
   { id: 'rustplus', icon: 'link', labelKey: 'nav.rustplus' },
+  { id: 'minimap', icon: 'map', labelKey: 'nav.minimap' },
   { id: 'player', icon: 'user', labelKey: 'nav.player' },
   { id: 'translate', icon: 'translate', labelKey: 'nav.translate' },
   { id: 'bot', icon: 'radio', labelKey: 'nav.bot' },
+  { id: 'instrument', icon: 'music', labelKey: 'nav.instrument' },
   { id: 'models', icon: 'layers', labelKey: 'nav.models' },
 ];
 
-const VALID_VIEWS: View[] = ['rustplus', 'player', 'translate', 'bot', 'models'];
+const VALID_VIEWS: View[] = ['rustplus', 'minimap', 'player', 'translate', 'bot', 'instrument', 'models'];
 
 const EMPTY_STATE: RustPlusState = {
   connected: false,
@@ -85,10 +97,12 @@ export function App() {
   const [engineBusy, setEngineBusy] = useState(false);
   const [envModalOpen, setEnvModalOpen] = useState(false);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasSeenOnboarding());
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [envSetup, setEnvSetup] = useState<EnvSetupProgress>(IDLE_ENV);
   const [envBusy, setEnvBusy] = useState(false);
   const [rustplus, setRustplus] = useState<RustPlusState>(EMPTY_STATE);
+  const [minimapEnabled, setMinimapEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<TranslationEntry[]>([]);
   const [translateError, setTranslateError] = useState<string | null>(null);
@@ -118,6 +132,11 @@ export function App() {
 
   const closeEnvModal = useCallback(() => setEnvModalOpen(false), []);
   const cancelCloseModal = useCallback(() => setCloseModalOpen(false), []);
+  const openOnboarding = useCallback(() => setOnboardingOpen(true), []);
+  const closeOnboarding = useCallback(() => {
+    markOnboardingSeen();
+    setOnboardingOpen(false);
+  }, []);
 
   const notify = useCallback((message: string, kind: ToastItem['kind'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -144,10 +163,14 @@ export function App() {
       getEnvSetupProgress(),
       getSystemInfo(),
       getTranslateBackendConfig(),
-    ]).then(([rpRes, engRes, dpRes, envRes, sysRes, trCfgRes]) => {
+      getMinimapStatus(),
+    ]).then(([rpRes, engRes, dpRes, envRes, sysRes, trCfgRes, mmRes]) => {
       if (!alive) return;
       if (rpRes.status === 'fulfilled' && rpSeqRef.current === initRpSeq) {
         setRustplus(rpRes.value);
+      }
+      if (mmRes.status === 'fulfilled' && mmRes.value) {
+        setMinimapEnabled(Boolean(mmRes.value.config.enabled));
       }
       if (engRes.status === 'fulfilled') setEngine(engRes.value);
       if (sysRes.status === 'fulfilled') setSystemInfo(sysRes.value);
@@ -436,7 +459,7 @@ export function App() {
     [updateSettings]
   );
 
-  const deployLocalModel = useCallback(async () => {
+  const deployLocalModel = useCallback(async (modelId?: string) => {
     if (engineBusy) return;
     if (deployResetTimerRef.current !== null) {
       window.clearTimeout(deployResetTimerRef.current);
@@ -445,17 +468,24 @@ export function App() {
     const runId = ++deployRunIdRef.current;
     setEngineBusy(true);
     try {
+      const targetId = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : undefined;
       const { status, cancelled } = await deployLocalFromManifest(
         (p) => {
           if (runId === deployRunIdRef.current) setDeploy(p);
         },
-        settings.gatewayUrl
+        settings.gatewayUrl,
+        targetId
       );
       if (runId !== deployRunIdRef.current) return;
       setEngine(status);
       if (cancelled) return;
       if (status.installed) {
-        notify(status.running ? '本地模型部署完成并已启动' : '本地模型校验就绪', 'success');
+        notify(
+          status.running
+            ? `${status.modelName || '本地模型'} 部署完成并已启动`
+            : `${status.modelName || '本地模型'} 校验就绪`,
+          'success'
+        );
       }
       deployResetTimerRef.current = window.setTimeout(() => {
         if (runId === deployRunIdRef.current) setDeploy(IDLE_DEPLOY);
@@ -614,16 +644,27 @@ export function App() {
           <TitleBar
             engine={engine}
             rustplus={rustplus}
-            uiLang={uiLang}
-            uiLangPref={settings.uiLang}
-            onChangeUiLang={handleChangeUiLang}
             t={t}
             envMissing={envMissing}
             envBusy={isSettingEnv}
             envPercent={envSetup.percent}
             onOpenEnvSetup={() => setEnvModalOpen(true)}
+            onOpenGuide={openOnboarding}
             onRequestClose={handleRequestClose}
           />
+        )}
+        {!frameless && (
+          <button
+            type="button"
+            data-guide="guide-trigger"
+            class="guide-fab"
+            aria-label={t('tb.guideTip')}
+            title={t('tb.guideTip')}
+            onClick={openOnboarding}
+          >
+            <Icon name="help" size={14} />
+            <span>{t('tb.guideBtn')}</span>
+          </button>
         )}
         <div class="frame-body">
           <nav class="rail" aria-label="主导航" data-tauri-drag-region>
@@ -636,6 +677,7 @@ export function App() {
                 <button
                   key={n.id}
                   type="button"
+                  data-guide={`nav-${n.id}`}
                   class={`rail-btn ${view === n.id ? 'is-active' : ''}`}
                   aria-current={view === n.id ? 'page' : undefined}
                   onClick={() => setView(n.id)}
@@ -643,6 +685,7 @@ export function App() {
                   <Icon name={n.icon} size={20} />
                   <span>{t(n.labelKey)}</span>
                   {n.id === 'rustplus' && <span class={`rail-dot ${rustplus.connected ? 'is-on' : ''}`} aria-hidden="true" />}
+                  {n.id === 'minimap' && minimapEnabled && <span class="rail-dot is-on" aria-hidden="true" />}
                 </button>
               ))}
             </div>
@@ -651,6 +694,7 @@ export function App() {
               <span class="rail-divider" aria-hidden="true" />
               <button
                 type="button"
+                data-guide="env"
                 class={`rail-btn rail-action ${isSettingEnv ? 'is-deploying' : envMissing ? 'is-accent' : ''}`}
                 title={
                   isSettingEnv
@@ -669,7 +713,7 @@ export function App() {
                   </>
                 ) : (
                   <>
-                    <Icon name="wrench" size={18} />
+                    <Icon name="gear" size={18} />
                     {envMissing && <span class="rail-dot is-busy" aria-hidden="true" />}
                     <span>{t('nav.env')}</span>
                   </>
@@ -678,6 +722,7 @@ export function App() {
 
               <button
                 type="button"
+                data-guide="deploy"
                 class={`rail-btn rail-action ${isDeploying ? 'is-deploying' : !engine?.installed ? 'is-accent' : ''}`}
                 disabled={engineBusy && !isDeploying}
                 title={
@@ -687,7 +732,7 @@ export function App() {
                       ? '校验并更新本机翻译模型'
                       : '一键部署本机翻译模型 (1.21 GB)'
                 }
-                onClick={isDeploying ? () => setView('models') : deployLocalModel}
+                onClick={isDeploying ? () => setView('models') : () => void deployLocalModel()}
               >
                 {isDeploying ? (
                   <>
@@ -732,11 +777,22 @@ export function App() {
                 active={view === 'rustplus'}
                 settings={settings}
                 rustplus={rustplus}
+                minimapEnabled={minimapEnabled}
                 t={t}
                 onUpdateSettings={updateSettings}
                 onRustPlusChange={applyRustPlusState}
                 onLookupMember={lookupMember}
+                onOpenMinimap={() => setView('minimap')}
                 onNotify={notify}
+              />
+            </div>
+            <div class={`view ${view === 'minimap' ? 'is-active' : 'is-hidden'}`} key="minimap">
+              <MinimapView
+                active={view === 'minimap'}
+                rustplus={rustplus}
+                onNotify={notify}
+                onGoRustPlus={() => setView('rustplus')}
+                onMinimapEnabledChange={setMinimapEnabled}
               />
             </div>
             <div class={`view ${view === 'player' ? 'is-active' : 'is-hidden'}`} key="player">
@@ -762,7 +818,7 @@ export function App() {
                 onUpdateSettings={updateSettings}
                 onBackendTranslateCfgChange={setBackendTranslateCfg}
                 onEngineChange={setEngine}
-                onDeployLocal={deployLocalModel}
+                onDeployLocal={() => deployLocalModel()}
                 onCancelLocalDeploy={cancelLocalModelDeploy}
                 onToggleLocalEngine={toggleLocalModel}
                 onNotify={notify}
@@ -779,6 +835,9 @@ export function App() {
                 onNotify={notify}
                 onGoRustPlus={() => setView('rustplus')}
               />
+            </div>
+            <div class={`view ${view === 'instrument' ? 'is-active' : 'is-hidden'}`} key="instrument">
+              <InstrumentView active={view === 'instrument'} onNotify={notify} />
             </div>
             <div class={`view ${view === 'models' ? 'is-active' : 'is-hidden'}`} key="models">
               <ModelsUpgradeView
@@ -808,14 +867,19 @@ export function App() {
       <EnvSetupModal
         open={envModalOpen}
         gatewayUrl={settings.gatewayUrl}
+        settings={settings}
+        uiLang={uiLang}
         engine={engine}
         deploy={deploy}
         envSetup={envSetup}
         envBusy={isSettingEnv}
         t={t}
         onClose={closeEnvModal}
+        onChangeUiLang={handleChangeUiLang}
+        onUpdateSettings={updateSettings}
         onRunEnvSetup={runOneClickEnvSetup}
         onEngineChange={setEngine}
+        onNotify={notify}
       />
 
       <CloseConfirmModal
@@ -823,6 +887,13 @@ export function App() {
         t={t}
         onCancel={cancelCloseModal}
         onConfirm={handleConfirmClose}
+      />
+
+      <OnboardingModal
+        open={onboardingOpen}
+        t={t}
+        onClose={closeOnboarding}
+        onNavigate={setView}
       />
 
       <ToastStack items={toasts} />

@@ -1,16 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { LookupError, type LookupErrorCode, lookupPlayer } from '../api';
 import {
-  type RecentPlayer,
   accountAge,
   compact,
   countryName,
-  loadRecentPlayers,
   parsePlayerQuery,
-  pushRecentPlayer,
 } from '../format';
 import type { I18nKey } from '../i18n';
-import type { PlayerStats, RustPlusLivePlayer, RustPlusState, TeamMember } from '../types';
+import {
+  loadSteamNameCache,
+  loadTrackEvents,
+  loadTrackedPlayers,
+  rememberSteamName,
+  saveTrackEvents,
+  saveTrackedPlayers,
+} from '../store';
+import type {
+  ClanMember,
+  PlayerStats,
+  RustPlusLivePlayer,
+  RustPlusState,
+  TeamMember,
+  TrackEvent,
+  TrackedPlayer,
+} from '../types';
 import { Icon, type IconName } from './Icon';
 import { CombatGaugesPanel, HuntingBarChart, PlayerRadarChart, StackedBar } from './PlayerCharts';
 import { DossierIcon, type DossierIconName, type DossierIconTone } from './PlayerIcons';
@@ -228,38 +241,193 @@ function formatClassifiedValue(val: number, fmt: StatFormat = 'count'): { text: 
   }
 }
 
+function formatMapDisplay(raw?: string, mapSize?: number): { text: string; title?: string } {
+  const clean = (raw || 'Procedural Map').trim();
+  const full = `${clean}${mapSize ? ` · ${mapSize} m` : ''}`;
+  let shortName = clean;
+  if (/^procedural[_\s-]+/i.test(clean) && clean.length > 20) {
+    shortName = 'Procedural Map';
+  } else if (/^barren[_\s-]+/i.test(clean) && clean.length > 20) {
+    shortName = 'Barren';
+  } else if (/^hapis[_\s-]+/i.test(clean) && clean.length > 20) {
+    shortName = 'Hapis Island';
+  } else if (clean.length > 26) {
+    shortName = `${clean.slice(0, 22)}…`;
+  }
+  const text = `${shortName}${mapSize ? ` · ${mapSize} m` : ''}`;
+  return { text, title: text !== full ? full : undefined };
+}
+
+function formatRelativeTimeMs(ts?: number): string {
+  if (!ts) return '未刷新';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return `${Math.floor(diffSec / 86400)} 天前`;
+}
+
+function resolveClanDisplayName(cm: ClanMember, cache: Record<string, string>): string {
+  if (cm.name && !/^Steam #\d+$/i.test(cm.name)) return cm.name;
+  return cache[cm.steamId] || cm.name || `Steam #${cm.steamId.slice(-4)}`;
+}
+
+/** 比对新旧快照，更新追踪玩家记录并生成异动事件（改名 / 上线 / 新增封禁 / 时长增长） */
+function reconcileTrackedSnapshot(
+  prev: TrackedPlayer,
+  fresh: PlayerStats,
+  now: number
+): { next: TrackedPlayer; events: TrackEvent[] } {
+  const events: TrackEvent[] = [];
+  const nextStatus = fresh.status ?? (fresh.rustplusLive?.isOnline ? 'in_game' : 'offline');
+  const nextVac = fresh.vacBans ?? prev.vacBans ?? 0;
+  const nextGame = fresh.gameBans ?? prev.gameBans ?? 0;
+  const nextHours = fresh.hoursPlayed > 0 ? fresh.hoursPlayed : prev.hoursPlayed;
+  const nextName = fresh.name?.trim() || prev.name;
+
+  const history = [...(prev.nameHistory || [])];
+  if (nextName && !history.includes(nextName)) {
+    history.unshift(nextName);
+  } else if (nextName && history[0] !== nextName) {
+    history.splice(history.indexOf(nextName), 1);
+    history.unshift(nextName);
+  }
+
+  // 仅在已有历史基线时触发异动告警，避免首次添加产生噪音
+  if (prev.lastCheckedAt) {
+    if (prev.name && nextName && prev.name !== nextName && !/^Steam #\d+$/i.test(prev.name)) {
+      events.push({
+        id: `${now}-${fresh.steamId}-rename`,
+        steamId: fresh.steamId,
+        playerName: nextName,
+        kind: 'name_changed',
+        summary: `改名：${prev.name} → ${nextName}`,
+        at: now,
+      });
+    }
+    const prevOnline = prev.status === 'in_game' || prev.status === 'online';
+    const curOnline = nextStatus === 'in_game' || nextStatus === 'online';
+    if (!prevOnline && curOnline) {
+      const srv = fresh.currentServer ? ` · ${fresh.currentServer}` : '';
+      events.push({
+        id: `${now}-${fresh.steamId}-online`,
+        steamId: fresh.steamId,
+        playerName: nextName,
+        kind: 'came_online',
+        summary: `${nextStatus === 'in_game' ? '进入游戏' : '上线'}${srv}`,
+        at: now,
+      });
+    } else if (prevOnline && !curOnline) {
+      events.push({
+        id: `${now}-${fresh.steamId}-offline`,
+        steamId: fresh.steamId,
+        playerName: nextName,
+        kind: 'went_offline',
+        summary: '已离线',
+        at: now,
+      });
+    }
+
+    const prevBans = (prev.vacBans ?? 0) + (prev.gameBans ?? 0);
+    const curBans = nextVac + nextGame;
+    if (curBans > prevBans) {
+      events.push({
+        id: `${now}-${fresh.steamId}-ban`,
+        steamId: fresh.steamId,
+        playerName: nextName,
+        kind: 'new_ban',
+        summary: `检测到新增封禁记录（总计 ${curBans} 次）`,
+        at: now,
+      });
+    }
+
+    if (
+      typeof prev.hoursPlayed === 'number' &&
+      typeof nextHours === 'number' &&
+      nextHours - prev.hoursPlayed >= 1
+    ) {
+      const delta = Math.round((nextHours - prev.hoursPlayed) * 10) / 10;
+      events.push({
+        id: `${now}-${fresh.steamId}-hours`,
+        steamId: fresh.steamId,
+        playerName: nextName,
+        kind: 'hours_up',
+        summary: `Rust 时长 +${delta}h（累计 ${nextHours.toLocaleString()}h）`,
+        at: now,
+      });
+    }
+  }
+
+  const next: TrackedPlayer = {
+    ...prev,
+    steamId: fresh.steamId,
+    name: nextName,
+    lastCheckedAt: now,
+    status: nextStatus,
+    currentServer: fresh.currentServer || fresh.rustplusLive?.serverName,
+    hoursPlayed: nextHours,
+    hoursRecent2w: fresh.hoursLast2Weeks ?? prev.hoursRecent2w,
+    vacBans: nextVac,
+    gameBans: nextGame,
+    nameHistory: history.slice(0, 12),
+    lastError: undefined,
+  };
+  return { next, events };
+}
+
 function enrichFromRustPlus(p: PlayerStats, rustplus: RustPlusState): PlayerStats {
-  if (!rustplus.connected) return p;
+  if (!rustplus.connected || p.rustplusLive) return p;
   const member = rustplus.members.find((m) => m.steamId === p.steamId);
-  if (!member && !p.rustplusLive) return p;
-  if (p.rustplusLive) return p;
-  if (!member) return p;
+  const clanMember = rustplus.clanMembers?.find((c) => c.steamId === p.steamId);
+  if (!member && !clanMember) return p;
+
+  if (member) {
+    const live: RustPlusLivePlayer = {
+      isLeader: member.isLeader,
+      isOnline: member.isOnline,
+      isAlive: member.isAlive,
+      hp: member.hp,
+      grid: member.grid,
+      coords: member.x != null && member.y != null ? { x: member.x, y: member.y } : undefined,
+      spawnTime: member.spawnTime,
+      deathTime: member.deathTime,
+      clanTag: rustplus.clanTag,
+      clanName: rustplus.clanName,
+      clanRole: clanMember?.roleName || member.clanRole,
+      serverName: rustplus.serverName,
+      map: rustplus.map,
+      mapSize: rustplus.mapSize,
+      seed: rustplus.seed,
+      wipeTime: rustplus.wipeTime,
+      camerasEnabled: rustplus.camerasEnabled,
+      teamCount: rustplus.members.length,
+      activeEvents: rustplus.activeEvents,
+    };
+    return {
+      ...p,
+      avatarUrl: p.avatarUrl || member.avatarUrl,
+      rustplusLive: live,
+    };
+  }
+
+  // 仅在战队内但不在当前队伍中的成员，同样展示战队与服况信息
   const live: RustPlusLivePlayer = {
-    isLeader: member.isLeader,
-    isOnline: member.isOnline,
-    isAlive: member.isAlive,
-    hp: member.hp,
-    grid: member.grid,
-    coords: member.x != null && member.y != null ? { x: member.x, y: member.y } : undefined,
-    spawnTime: member.spawnTime,
-    deathTime: member.deathTime,
+    isLeader: clanMember!.rank === 1,
+    isOnline: clanMember!.isOnline,
+    isAlive: true,
+    grid: clanMember!.grid || '—',
     clanTag: rustplus.clanTag,
     clanName: rustplus.clanName,
-    clanRole: member.clanRole,
+    clanRole: clanMember!.roleName || '成员',
     serverName: rustplus.serverName,
     map: rustplus.map,
     mapSize: rustplus.mapSize,
     seed: rustplus.seed,
     wipeTime: rustplus.wipeTime,
     camerasEnabled: rustplus.camerasEnabled,
-    teamCount: rustplus.members.length,
     activeEvents: rustplus.activeEvents,
   };
-  return {
-    ...p,
-    avatarUrl: p.avatarUrl || member.avatarUrl,
-    rustplusLive: live,
-  };
+  return { ...p, rustplusLive: live };
 }
 
 export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerViewProps) {
@@ -267,9 +435,63 @@ export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerV
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<LookupFailure | null>(null);
   const [player, setPlayer] = useState<PlayerStats | null>(null);
-  const [recent, setRecent] = useState<RecentPlayer[]>(() => loadRecentPlayers());
+  const [tracked, setTracked] = useState<TrackedPlayer[]>(() => loadTrackedPlayers());
+  const [trackEvents, setTrackEvents] = useState<TrackEvent[]>(() => loadTrackEvents());
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>({});
+  const [nameCache, setNameCache] = useState<Record<string, string>>(() => loadSteamNameCache());
+  const trackedRef = useRef(tracked);
+  trackedRef.current = tracked;
   const reqId = useRef(0);
   const parsed = parsePlayerQuery(query);
+
+  const persistTracked = useCallback((updater: (prev: TrackedPlayer[]) => TrackedPlayer[]) => {
+    setTracked((prev) => {
+      const next = updater(prev);
+      saveTrackedPlayers(next);
+      return next;
+    });
+  }, []);
+
+  const appendTrackEvents = useCallback(
+    (incoming: TrackEvent[], notifyUser = true) => {
+      if (!incoming.length) return;
+      setTrackEvents((prev) => {
+        const next = [...incoming, ...prev].slice(0, 40);
+        saveTrackEvents(next);
+        return next;
+      });
+      if (notifyUser) {
+        const high = incoming.find((e) => e.kind === 'new_ban' || e.kind === 'name_changed' || e.kind === 'came_online');
+        if (high) {
+          onNotify(
+            `追踪提醒 · ${high.playerName}：${high.summary}`,
+            high.kind === 'new_ban' || high.kind === 'name_changed' ? 'warn' : 'info'
+          );
+        }
+      }
+    },
+    [onNotify]
+  );
+
+  const syncTrackedWithPlayer = useCallback(
+    (fresh: PlayerStats, notifyUser = true) => {
+      const exists = trackedRef.current.some((x) => x.steamId === fresh.steamId);
+      if (!exists) return;
+      const now = Date.now();
+      let generated: TrackEvent[] = [];
+      persistTracked((prev) =>
+        prev.map((item) => {
+          if (item.steamId !== fresh.steamId) return item;
+          const { next, events } = reconcileTrackedSnapshot(item, fresh, now);
+          generated = events;
+          return next;
+        })
+      );
+      if (generated.length) appendTrackEvents(generated, notifyUser);
+    },
+    [appendTrackEvents, persistTracked]
+  );
 
   const run = async (q: string) => {
     const text = q.trim();
@@ -283,7 +505,8 @@ export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerV
       if (id !== reqId.current) return;
       const p = enrichFromRustPlus(rawPlayer, rustplus);
       setPlayer(p);
-      setRecent(pushRecentPlayer({ steamId: p.steamId, name: p.name, avatarTag: p.avatarTag }));
+      setNameCache(rememberSteamName(p.steamId, p.name));
+      syncTrackedWithPlayer(p, true);
     } catch (e) {
       if (id !== reqId.current) return;
       setPlayer(null);
@@ -299,6 +522,151 @@ export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerV
       if (id === reqId.current) setLoading(false);
     }
   };
+
+  /** 添加或切换追踪目标（资料页一键追踪） */
+  const toggleTrackFromProfile = useCallback(
+    (p: PlayerStats) => {
+      const existing = trackedRef.current.find((x) => x.steamId === p.steamId);
+      if (existing) {
+        persistTracked((prev) => prev.filter((x) => x.steamId !== p.steamId));
+        onNotify(`已取消追踪 ${p.name}`, 'info');
+        return;
+      }
+      const now = Date.now();
+      const base: TrackedPlayer = {
+        steamId: p.steamId,
+        name: p.name,
+        note: '',
+        addedAt: now,
+        nameHistory: [p.name],
+      };
+      const { next } = reconcileTrackedSnapshot(base, p, now);
+      persistTracked((prev) => [next, ...prev.filter((x) => x.steamId !== p.steamId)]);
+      setNameCache(rememberSteamName(p.steamId, p.name));
+      onNotify(`已加入追踪列表：${p.name}`, 'success');
+    },
+    [onNotify, persistTracked]
+  );
+
+  /** 通过输入框快速添加追踪目标（自动经网关校验并写入初始快照） */
+  const addTrackedByQuery = useCallback(
+    async (rawInput: string, rawNote: string): Promise<boolean> => {
+      const text = rawInput.trim();
+      if (!text) return false;
+      try {
+        const rawPlayer = await lookupPlayer(text);
+        const p = enrichFromRustPlus(rawPlayer, rustplus);
+        const now = Date.now();
+        const note = rawNote.trim().slice(0, 60);
+        const already = trackedRef.current.find((x) => x.steamId === p.steamId);
+        if (already) {
+          const { next, events } = reconcileTrackedSnapshot(
+            { ...already, note: note || already.note },
+            p,
+            now
+          );
+          persistTracked((prev) => prev.map((x) => (x.steamId === p.steamId ? next : x)));
+          if (events.length) appendTrackEvents(events, true);
+          onNotify(`已在追踪列表中，已刷新 ${p.name} 最新状态`, 'info');
+        } else {
+          const base: TrackedPlayer = {
+            steamId: p.steamId,
+            name: p.name,
+            note,
+            addedAt: now,
+            nameHistory: [p.name],
+          };
+          const { next } = reconcileTrackedSnapshot(base, p, now);
+          persistTracked((prev) => [next, ...prev]);
+          onNotify(`已开始追踪 ${p.name}`, 'success');
+        }
+        setNameCache(rememberSteamName(p.steamId, p.name));
+        return true;
+      } catch (e) {
+        onNotify(e instanceof Error ? e.message : '添加追踪失败，请检查 SteamID 或主页链接', 'warn');
+        return false;
+      }
+    },
+    [appendTrackEvents, onNotify, persistTracked, rustplus]
+  );
+
+  const removeTracked = useCallback(
+    (steamId: string) => {
+      const target = trackedRef.current.find((x) => x.steamId === steamId);
+      persistTracked((prev) => prev.filter((x) => x.steamId !== steamId));
+      if (target) onNotify(`已移除追踪：${target.name}`, 'info');
+    },
+    [onNotify, persistTracked]
+  );
+
+  const updateTrackedNote = useCallback(
+    (steamId: string, note: string) => {
+      const clean = note.trim().slice(0, 60);
+      persistTracked((prev) => prev.map((x) => (x.steamId === steamId ? { ...x, note: clean } : x)));
+      onNotify('已更新追踪备注', 'success');
+    },
+    [onNotify, persistTracked]
+  );
+
+  const refreshSingleTracked = useCallback(
+    async (steamId: string, silent = false) => {
+      setRefreshingIds((prev) => ({ ...prev, [steamId]: true }));
+      try {
+        const rawPlayer = await lookupPlayer(steamId);
+        const p = enrichFromRustPlus(rawPlayer, rustplus);
+        setNameCache(rememberSteamName(p.steamId, p.name));
+        syncTrackedWithPlayer(p, !silent);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '刷新失败';
+        persistTracked((prev) => prev.map((x) => (x.steamId === steamId ? { ...x, lastError: msg } : x)));
+        if (!silent) onNotify(`刷新失败：${msg}`, 'warn');
+      } finally {
+        setRefreshingIds((prev) => {
+          const next = { ...prev };
+          delete next[steamId];
+          return next;
+        });
+      }
+    },
+    [onNotify, persistTracked, rustplus, syncTrackedWithPlayer]
+  );
+
+  const refreshAllTracked = useCallback(
+    async (silent = false) => {
+      const list = trackedRef.current;
+      if (!list.length || refreshingAll) return;
+      setRefreshingAll(true);
+      let checked = 0;
+      try {
+        // 限流温和轮询：单轮最多 12 人，间隔 700ms 避免触发网关防刷限制
+        for (const item of list.slice(0, 12)) {
+          await refreshSingleTracked(item.steamId, silent);
+          checked += 1;
+          if (checked < Math.min(list.length, 12)) {
+            await new Promise((r) => window.setTimeout(r, 700));
+          }
+        }
+        if (!silent) onNotify(`已完成 ${checked} 名追踪玩家状态刷新`, 'success');
+      } finally {
+        setRefreshingAll(false);
+      }
+    },
+    [onNotify, refreshSingleTracked, refreshingAll]
+  );
+
+  const clearTrackEvents = useCallback(() => {
+    setTrackEvents([]);
+    saveTrackEvents([]);
+  }, []);
+
+  // 每 3 分钟自动温和轮询一次追踪列表（页面可见且存在追踪目标时）
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden || trackedRef.current.length === 0) return;
+      void refreshAllTracked(true);
+    }, 180_000);
+    return () => window.clearInterval(timer);
+  }, [refreshAllTracked]);
 
   useEffect(() => {
     if (request) run(request.query);
@@ -378,9 +746,35 @@ export function PlayerView({ request, rustplus, inputRef, t, onNotify }: PlayerV
         />
       )}
 
-      {!loading && !error && !player && <EmptyState recent={recent} members={rustplus.members} t={t} onPick={run} />}
+      {!loading && !error && !player && (
+        <EmptyState
+          rustplus={rustplus}
+          nameCache={nameCache}
+          tracked={tracked}
+          trackEvents={trackEvents}
+          refreshingAll={refreshingAll}
+          refreshingIds={refreshingIds}
+          t={t}
+          onPick={run}
+          onAddTracked={addTrackedByQuery}
+          onRemoveTracked={removeTracked}
+          onUpdateNote={updateTrackedNote}
+          onRefreshOne={(sid) => void refreshSingleTracked(sid, false)}
+          onRefreshAll={() => void refreshAllTracked(false)}
+          onClearEvents={clearTrackEvents}
+        />
+      )}
 
-      {!loading && player && <Profile p={enrichFromRustPlus(player, rustplus)} onCopy={copy} />}
+      {!loading && player && (
+        <Profile
+          p={enrichFromRustPlus(player, rustplus)}
+          trackedItem={tracked.find((x) => x.steamId === player.steamId)}
+          t={t}
+          onCopy={copy}
+          onToggleTrack={toggleTrackFromProfile}
+          onUpdateNote={updateTrackedNote}
+        />
+      )}
     </div>
   );
 }
@@ -486,35 +880,243 @@ function PlayerErrorCard({
   );
 }
 
-/* ---------------- 空状态：最近查询 + 队友 ---------------- */
+/* ---------------- 空状态：战队/队伍玩家列表 + 追踪玩家 ---------------- */
+
+const TRACK_EVENT_TONE: Record<TrackEvent['kind'], 'bad' | 'warn' | 'ok' | 'info'> = {
+  new_ban: 'bad',
+  name_changed: 'warn',
+  came_online: 'ok',
+  went_offline: 'info',
+  hours_up: 'info',
+};
 
 function EmptyState({
-  recent,
-  members,
+  rustplus,
+  nameCache,
+  tracked,
+  trackEvents,
+  refreshingAll,
+  refreshingIds,
   t,
   onPick,
+  onAddTracked,
+  onRemoveTracked,
+  onUpdateNote,
+  onRefreshOne,
+  onRefreshAll,
+  onClearEvents,
 }: {
-  recent: RecentPlayer[];
-  members: TeamMember[];
+  rustplus: RustPlusState;
+  nameCache: Record<string, string>;
+  tracked: TrackedPlayer[];
+  trackEvents: TrackEvent[];
+  refreshingAll: boolean;
+  refreshingIds: Record<string, boolean>;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   onPick: (q: string) => void;
+  onAddTracked: (query: string, note: string) => Promise<boolean>;
+  onRemoveTracked: (steamId: string) => void;
+  onUpdateNote: (steamId: string, note: string) => void;
+  onRefreshOne: (steamId: string) => void;
+  onRefreshAll: () => void;
+  onClearEvents: () => void;
 }) {
+  const clanMembers = rustplus.clanMembers ?? [];
+  const teamMembers = rustplus.members ?? [];
+  const hasClan = clanMembers.length > 0;
+  const hasTeam = teamMembers.length > 0;
+
+  // 默认规则：有战队优先列出战队玩家，否则直接列出队伍玩家
+  const [rosterTab, setRosterTab] = useState<'clan' | 'team'>(() => (hasClan ? 'clan' : 'team'));
+  const [rosterFilter, setRosterFilter] = useState('');
+  const [addInput, setAddInput] = useState('');
+  const [addNote, setAddNote] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteVal, setEditingNoteVal] = useState('');
+
+  useEffect(() => {
+    if (hasClan && rosterTab === 'team' && !hasTeam) setRosterTab('clan');
+    else if (!hasClan && rosterTab === 'clan') setRosterTab('team');
+  }, [hasClan, hasTeam, rosterTab]);
+
+  // 首次检测到战队成员上线时，自动切换到战队视图
+  const prevHasClan = useRef(hasClan);
+  useEffect(() => {
+    if (!prevHasClan.current && hasClan) {
+      setRosterTab('clan');
+    }
+    prevHasClan.current = hasClan;
+  }, [hasClan]);
+
+  const activeMode: 'clan' | 'team' = hasClan && rosterTab === 'clan' ? 'clan' : 'team';
+  const filterQ = rosterFilter.trim().toLowerCase();
+
+  const sortedTeam = useMemo(() => {
+    return [...teamMembers].sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      if (a.isLeader !== b.isLeader) return a.isLeader ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [teamMembers]);
+
+  const filteredClan = useMemo(() => {
+    if (!filterQ) return clanMembers;
+    return clanMembers.filter((m) => {
+      const displayName = resolveClanDisplayName(m, nameCache).toLowerCase();
+      return (
+        displayName.includes(filterQ) ||
+        (m.roleName || '').toLowerCase().includes(filterQ) ||
+        (m.grid || '').toLowerCase().includes(filterQ) ||
+        m.steamId.includes(filterQ)
+      );
+    });
+  }, [clanMembers, filterQ, nameCache]);
+
+  const filteredTeam = useMemo(() => {
+    if (!filterQ) return sortedTeam;
+    return sortedTeam.filter(
+      (m) =>
+        m.name.toLowerCase().includes(filterQ) ||
+        (m.grid || '').toLowerCase().includes(filterQ) ||
+        m.steamId.includes(filterQ)
+    );
+  }, [sortedTeam, filterQ]);
+
+  const sortedTracked = useMemo(() => {
+    const rank = (s?: PlayerStats['status']) => (s === 'in_game' ? 0 : s === 'online' ? 1 : 2);
+    return [...tracked].sort((a, b) => {
+      const r = rank(a.status) - rank(b.status);
+      if (r !== 0) return r;
+      return b.addedAt - a.addedAt;
+    });
+  }, [tracked]);
+
+  const clanOnlineCount = useMemo(() => clanMembers.filter((m) => m.isOnline).length, [clanMembers]);
+  const teamOnlineCount = useMemo(() => teamMembers.filter((m) => m.isOnline).length, [teamMembers]);
+  const showFilter = (activeMode === 'clan' ? clanMembers.length : teamMembers.length) > 8;
+
+  const submitAddTrack = async (e: Event) => {
+    e.preventDefault();
+    if (!addInput.trim() || adding) return;
+    setAdding(true);
+    try {
+      const ok = await onAddTracked(addInput, addNote);
+      if (ok) {
+        setAddInput('');
+        setAddNote('');
+      }
+    } finally {
+      setAdding(false);
+    }
+  };
+
   return (
     <div class="empty-grid view-in">
-      {members.length > 0 && (
-        <section class="card">
-          <header class="card-head">
+      {/* 左栏：战队 / 队伍成员直出（无小头像，纯文字清爽行） */}
+      <section class="card roster-card">
+        <header class="card-head roster-head">
+          <div class="roster-title-wrap">
             <h3 class="head-with-icon">
-              <Icon name="users" size={15} />
-              {t('pl.teammatesTitle')}
+              <Icon name={activeMode === 'clan' ? 'shield' : 'users'} size={15} />
+              {activeMode === 'clan'
+                ? rustplus.clanName || t('pl.clanTitle')
+                : t('pl.teammatesTitle')}
             </h3>
+            <span class="roster-count mono-num">
+              {activeMode === 'clan'
+                ? `${clanOnlineCount}/${clanMembers.length}`
+                : `${teamOnlineCount}/${teamMembers.length}`}
+            </span>
+          </div>
+          {hasClan && hasTeam ? (
+            <div class="seg roster-seg" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === 'clan'}
+                class={`seg-item ${activeMode === 'clan' ? 'is-active' : ''}`}
+                onClick={() => setRosterTab('clan')}
+              >
+                {t('pl.rosterTabClan')} {clanMembers.length}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeMode === 'team'}
+                class={`seg-item ${activeMode === 'team' ? 'is-active' : ''}`}
+                onClick={() => setRosterTab('team')}
+              >
+                {t('pl.rosterTabTeam')} {teamMembers.length}
+              </button>
+            </div>
+          ) : (
             <span class="muted">Rust+</span>
-          </header>
-          <div class="pick-list">
-            {members.map((m) => (
-              <button type="button" key={m.steamId} class="pick" onClick={() => onPick(m.steamId)}>
-                <Avatar seed={m.steamId} tag={m.name.slice(0, 2).toUpperCase()} url={m.avatarUrl} size={28} />
-                <span>{m.name}</span>
+          )}
+        </header>
+
+        {showFilter && (
+          <div class="roster-filter">
+            <Icon name="search" size={13} />
+            <input
+              type="text"
+              value={rosterFilter}
+              placeholder={t('pl.rosterFilter')}
+              onInput={(e) => setRosterFilter((e.target as HTMLInputElement).value)}
+            />
+            {rosterFilter && (
+              <button type="button" class="icon-btn" aria-label="清空" onClick={() => setRosterFilter('')}>
+                <Icon name="close" size={12} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {activeMode === 'clan' && hasClan ? (
+          <div class="pick-list roster-list">
+            {filteredClan.map((m) => {
+              const displayName = resolveClanDisplayName(m, nameCache);
+              return (
+                <button
+                  type="button"
+                  key={m.steamId}
+                  class={`pick ${m.isOnline ? '' : 'is-offline'}`}
+                  onClick={() => onPick(m.steamId)}
+                >
+                  <span class={`pick-dot ${m.isOnline ? 'is-online' : 'is-offline'}`} aria-hidden="true" />
+                  <span class="pick-name" title={displayName}>
+                    {displayName}
+                  </span>
+                  {m.roleName && <span class={`pick-role ${m.rank <= 2 ? 'is-lead' : ''}`}>{m.roleName}</span>}
+                  {m.grid && (
+                    <span class="grid-tag">
+                      <Icon name="mapPin" size={11} />
+                      {m.grid}
+                    </span>
+                  )}
+                  <Icon name="chevron" size={14} />
+                </button>
+              );
+            })}
+            {filteredClan.length === 0 && <p class="muted empty-text">没有匹配的战队成员</p>}
+          </div>
+        ) : hasTeam ? (
+          <div class="pick-list roster-list">
+            {filteredTeam.map((m) => (
+              <button
+                type="button"
+                key={m.steamId}
+                class={`pick ${m.isOnline ? '' : 'is-offline'}`}
+                onClick={() => onPick(m.steamId)}
+              >
+                <span
+                  class={`pick-dot ${!m.isOnline ? 'is-offline' : m.isAlive ? 'is-online' : 'is-down'}`}
+                  aria-hidden="true"
+                />
+                <span class="pick-name" title={m.name}>
+                  {m.name}
+                </span>
+                {m.isLeader && <span class="pick-role is-lead">队长</span>}
                 <span class="grid-tag">
                   <Icon name="mapPin" size={11} />
                   {m.grid}
@@ -522,28 +1124,189 @@ function EmptyState({
                 <Icon name="chevron" size={14} />
               </button>
             ))}
-          </div>
-        </section>
-      )}
-      <section class="card">
-        <header class="card-head">
-          <h3 class="head-with-icon">
-            <Icon name="history" size={15} />
-            {t('pl.recentTitle')}
-          </h3>
-        </header>
-        {recent.length ? (
-          <div class="pick-list">
-            {recent.map((r) => (
-              <button type="button" key={r.steamId} class="pick" onClick={() => onPick(r.steamId)}>
-                <Avatar seed={r.steamId} tag={r.avatarTag} size={28} />
-                <span>{r.name}</span>
-                <Icon name="chevron" size={14} />
-              </button>
-            ))}
+            {filteredTeam.length === 0 && <p class="muted empty-text">没有匹配的队伍成员</p>}
           </div>
         ) : (
-          <p class="muted empty-text">{t('pl.emptyRecent')}</p>
+          <p class="muted empty-text">{t('pl.rosterEmpty')}</p>
+        )}
+      </section>
+
+      {/* 右栏：追踪玩家与状态异动监控 */}
+      <section class="card tracker-card">
+        <header class="card-head">
+          <div class="roster-title-wrap">
+            <h3 class="head-with-icon">
+              <Icon name="crosshair" size={15} />
+              {t('pl.trackTitle')}
+            </h3>
+            {tracked.length > 0 && <span class="roster-count mono-num">{tracked.length}</span>}
+          </div>
+          {tracked.length > 0 && (
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              disabled={refreshingAll}
+              onClick={onRefreshAll}
+            >
+              {refreshingAll ? <span class="spinner" /> : <Icon name="refresh" size={12} />}
+              {t('pl.trackRefreshAll')}
+            </button>
+          )}
+        </header>
+
+        <form class="track-add-form" onSubmit={submitAddTrack}>
+          <input
+            type="text"
+            class="track-input"
+            value={addInput}
+            placeholder={t('pl.trackAddPlaceholder')}
+            onInput={(e) => setAddInput((e.target as HTMLInputElement).value)}
+          />
+          <div class="track-add-row">
+            <input
+              type="text"
+              class="track-input track-note-input"
+              value={addNote}
+              maxLength={60}
+              placeholder={t('pl.trackNotePlaceholder')}
+              onInput={(e) => setAddNote((e.target as HTMLInputElement).value)}
+            />
+            <button type="submit" class="btn btn-primary btn-sm" disabled={adding || !addInput.trim()}>
+              {adding ? <span class="spinner" /> : <Icon name="plus" size={13} />}
+              {t('pl.trackAddBtn')}
+            </button>
+          </div>
+        </form>
+
+        {trackEvents.length > 0 && (
+          <div class="track-alerts">
+            <div class="track-alerts-head">
+              <span class="head-with-icon">
+                <Icon name="bell" size={12} />
+                最近异动（{trackEvents.length}）
+              </span>
+              <button type="button" class="track-link-btn" onClick={onClearEvents}>
+                清空
+              </button>
+            </div>
+            <ul class="track-alert-list">
+              {trackEvents.slice(0, 4).map((ev) => (
+                <li key={ev.id} class={`track-alert-item is-${TRACK_EVENT_TONE[ev.kind]}`}>
+                  <button type="button" class="track-alert-btn" onClick={() => onPick(ev.steamId)}>
+                    <span class="track-alert-name">{ev.playerName}</span>
+                    <span class="track-alert-msg">{ev.summary}</span>
+                    <span class="track-alert-time">{formatRelativeTimeMs(ev.at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {sortedTracked.length > 0 ? (
+          <div class="pick-list tracker-list">
+            {sortedTracked.map((item) => {
+              const st = item.status ?? 'offline';
+              const bans = (item.vacBans ?? 0) + (item.gameBans ?? 0);
+              const renamed = (item.nameHistory?.length ?? 0) > 1;
+              const isBusy = Boolean(refreshingIds[item.steamId]);
+              const isEditing = editingNoteId === item.steamId;
+              return (
+                <div key={item.steamId} class={`track-item ${st === 'offline' ? 'is-offline' : ''}`}>
+                  <div class="track-row">
+                    <button
+                      type="button"
+                      class="track-main"
+                      onClick={() => onPick(item.steamId)}
+                      title={
+                        renamed
+                          ? `曾用名：${item.nameHistory.join(' / ')}`
+                          : item.currentServer
+                            ? `正在 ${item.currentServer}`
+                            : item.steamId
+                      }
+                    >
+                      <span class={`pick-dot is-${st}`} aria-hidden="true" />
+                      <span class="track-info">
+                        <span class="track-name-line">
+                          <span class="pick-name">{item.name}</span>
+                          {item.note && <span class="track-note-pill">{item.note}</span>}
+                          {renamed && <span class="track-tag is-warn">改名</span>}
+                          {bans > 0 && <span class="track-tag is-bad">封禁 {bans}</span>}
+                        </span>
+                        <span class="track-sub mono-num">
+                          {STATUS_TEXT[st]}
+                          {item.hoursPlayed ? ` · ${item.hoursPlayed.toLocaleString()}h` : ''}
+                          {item.lastCheckedAt ? ` · ${formatRelativeTimeMs(item.lastCheckedAt)}` : ''}
+                        </span>
+                      </span>
+                    </button>
+                    <div class="track-actions">
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        title="编辑备注"
+                        onClick={() => {
+                          if (isEditing) {
+                            setEditingNoteId(null);
+                          } else {
+                            setEditingNoteId(item.steamId);
+                            setEditingNoteVal(item.note);
+                          }
+                        }}
+                      >
+                        <Icon name="settings" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        title="刷新该玩家状态"
+                        disabled={isBusy}
+                        onClick={() => onRefreshOne(item.steamId)}
+                      >
+                        {isBusy ? <span class="spinner" /> : <Icon name="refresh" size={13} />}
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-btn is-danger"
+                        title="取消追踪"
+                        onClick={() => onRemoveTracked(item.steamId)}
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  {isEditing && (
+                    <form
+                      class="track-note-editor"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onUpdateNote(item.steamId, editingNoteVal);
+                        setEditingNoteId(null);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        class="track-input"
+                        value={editingNoteVal}
+                        maxLength={60}
+                        placeholder="输入备注，如 敌对队长 / 007"
+                        onInput={(e) => setEditingNoteVal((e.target as HTMLInputElement).value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setEditingNoteId(null);
+                        }}
+                      />
+                      <button type="submit" class="btn btn-primary btn-xs">
+                        保存
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p class="muted empty-text">{t('pl.trackEmpty')}</p>
         )}
       </section>
     </div>
@@ -655,8 +1418,24 @@ function matchesField(f: DossierField, q: string): boolean {
   );
 }
 
-function Profile({ p, onCopy }: { p: PlayerStats; onCopy: (t: string, label: string) => void }) {
+function Profile({
+  p,
+  trackedItem,
+  t,
+  onCopy,
+  onToggleTrack,
+  onUpdateNote,
+}: {
+  p: PlayerStats;
+  trackedItem?: TrackedPlayer;
+  t: (key: I18nKey, vars?: Record<string, string | number>) => string;
+  onCopy: (t: string, label: string) => void;
+  onToggleTrack: (p: PlayerStats) => void;
+  onUpdateNote: (steamId: string, note: string) => void;
+}) {
   const [filterText, setFilterText] = useState('');
+  const [editingProfileNote, setEditingProfileNote] = useState(false);
+  const [profileNoteDraft, setProfileNoteDraft] = useState('');
   const [openMap, setOpenMap] = useState<Record<string, boolean>>(() => ({
     ...DEFAULT_OPEN,
     account: !p.rustStats && !p.gather,
@@ -664,6 +1443,7 @@ function Profile({ p, onCopy }: { p: PlayerStats; onCopy: (t: string, label: str
 
   useEffect(() => {
     setFilterText('');
+    setEditingProfileNote(false);
     setOpenMap({
       ...DEFAULT_OPEN,
       account: !p.rustStats && !p.gather,
@@ -681,7 +1461,9 @@ function Profile({ p, onCopy }: { p: PlayerStats; onCopy: (t: string, label: str
 
   const lifeText = rp
     ? rp.isAlive
-      ? `存活 ${formatDurationMinutes(rp.spawnTime) ?? '中'}`
+      ? rp.spawnTime
+        ? `存活 ${formatDurationMinutes(rp.spawnTime)}`
+        : '存活中'
       : `${formatDurationMinutes(rp.deathTime) ?? '刚刚'}前倒地`
     : '';
   const wipeAgeHours = rp?.wipeTime ? Math.max(1, Math.floor((Date.now() / 1000 - rp.wipeTime) / 3600)) : undefined;
@@ -731,12 +1513,22 @@ function Profile({ p, onCopy }: { p: PlayerStats; onCopy: (t: string, label: str
 
   const rpFields = useMemo<DossierField[]>(() => {
     if (!rp) return [];
+    const mapDisp = formatMapDisplay(rp.map, rp.mapSize);
+    const clanText = rp.clanName
+      ? `${rp.clanTag ? `[${rp.clanTag}] ` : ''}${rp.clanName}${rp.clanRole ? ` · ${rp.clanRole}` : ''}`
+      : '未加入战队';
     return [
       { key: 'grid / coords', label: '位置与坐标', displayValue: rp.coords ? `${rp.grid} · (${rp.coords.x}, ${rp.coords.y})` : rp.grid },
       { key: 'alive / hp', label: '生存与血量', displayValue: rp.isAlive ? `${lifeText}${rp.hp != null ? ` · ${rp.hp} HP` : ''}` : lifeText },
-      { key: 'teamRole', label: '队伍身份', displayValue: `${rp.isLeader ? '队长' : '队员'}${rp.teamCount ? ` · 队内 ${rp.teamCount} 人` : ''}` },
-      { key: 'clan', label: '战队信息', displayValue: rp.clanName ? `[${rp.clanTag ?? ''}] ${rp.clanName}${rp.clanRole ? ` · ${rp.clanRole}` : ''}` : '未加入战队' },
-      { key: 'map / mapSize', label: '地图类型与尺寸', displayValue: `${rp.map || 'Procedural Map'}${rp.mapSize ? ` · ${rp.mapSize} m` : ''}` },
+      {
+        key: 'teamRole',
+        label: '队伍身份',
+        displayValue: rp.teamCount
+          ? `${rp.isLeader ? '队长' : '队员'} · 队内 ${rp.teamCount} 人`
+          : rp.clanRole || '战队成员',
+      },
+      { key: 'clan', label: '战队信息', displayValue: clanText, exactTitle: clanText },
+      { key: 'map / mapSize', label: '地图类型与尺寸', displayValue: mapDisp.text, exactTitle: mapDisp.title },
       { key: 'seed', label: '地图种子', displayValue: rp.seed != null ? String(rp.seed) : '—' },
       { key: 'wipeTime', label: '开档时间', displayValue: wipeAgeHours != null ? `已开档 ${wipeAgeHours} 小时` : '—' },
       { key: 'camerasEnabled', label: '监控 CCTV', displayValue: rp.camerasEnabled === undefined ? '未知' : rp.camerasEnabled ? '已开启' : '未开启' },
@@ -954,11 +1746,62 @@ function Profile({ p, onCopy }: { p: PlayerStats; onCopy: (t: string, label: str
                 正在 <b>{rp?.serverName || p.currentServer}</b>
               </div>
             )}
+            {trackedItem && (
+              <div class="hero-track-bar">
+                {editingProfileNote ? (
+                  <form
+                    class="hero-note-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onUpdateNote(p.steamId, profileNoteDraft);
+                      setEditingProfileNote(false);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      class="track-input"
+                      value={profileNoteDraft}
+                      maxLength={60}
+                      placeholder="填写追踪备注（如 敌对 / 007）"
+                      onInput={(e) => setProfileNoteDraft((e.target as HTMLInputElement).value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setEditingProfileNote(false);
+                      }}
+                    />
+                    <button type="submit" class="btn btn-primary btn-xs">
+                      保存
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    class="hero-note-chip"
+                    onClick={() => {
+                      setProfileNoteDraft(trackedItem.note || '');
+                      setEditingProfileNote(true);
+                    }}
+                  >
+                    <Icon name="crosshair" size={12} />
+                    {trackedItem.note ? `追踪备注：${trackedItem.note}` : '点击添加追踪备注'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          <a class="btn btn-ghost" href={profileUrl} target="_blank" rel="noreferrer">
-            Steam 主页
-            <Icon name="external" size={14} />
-          </a>
+          <div class="hero-actions">
+            <button
+              type="button"
+              class={`btn ${trackedItem ? 'btn-track-active' : 'btn-ghost'}`}
+              onClick={() => onToggleTrack(p)}
+            >
+              <Icon name="crosshair" size={14} />
+              {trackedItem ? t('pl.trackedBtn') : t('pl.trackBtn')}
+            </button>
+            <a class="btn btn-ghost" href={profileUrl} target="_blank" rel="noreferrer">
+              Steam 主页
+              <Icon name="external" size={14} />
+            </a>
+          </div>
         </div>
       </section>
 

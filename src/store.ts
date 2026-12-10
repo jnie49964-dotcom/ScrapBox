@@ -7,6 +7,8 @@ import type {
   Settings,
   SourceLang,
   TargetLang,
+  TrackEvent,
+  TrackedPlayer,
   TranslatePrefs,
   TranslateStyle,
   TranslationTier,
@@ -14,6 +16,10 @@ import type {
 } from './types';
 
 const STORAGE_KEY = 'scrapbox.settings.v2';
+const ONBOARDING_SEEN_KEY = 'scrapbox.onboarding.seen.v1';
+const TRACKED_PLAYERS_KEY = 'scrapbox.tracked.players.v1';
+const TRACK_EVENTS_KEY = 'scrapbox.tracked.events.v1';
+const STEAM_NAMES_KEY = 'scrapbox.steam.names.v1';
 const ENV_GATEWAY_URL = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
   ?.VITE_DEFAULT_GATEWAY_URL?.trim();
 export const DEFAULT_GATEWAY_URL = ENV_GATEWAY_URL || 'https://api.scrapbox.example.com';
@@ -160,4 +166,109 @@ export function saveSettings(next: Settings): void {
   } catch {
     // Ignore storage quota errors in restricted webviews.
   }
+}
+
+/** 查询用户是否已完成或跳过首次操作引导 */
+export function hasSeenOnboarding(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_SEEN_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+/** 记录用户已看过或跳过首次操作引导（仍可随时从右上角手动打开） */
+export function markOnboardingSeen(): void {
+  try {
+    localStorage.setItem(ONBOARDING_SEEN_KEY, '1');
+  } catch {
+    // Ignore storage quota errors in restricted webviews.
+  }
+}
+
+/** 读取本地已追踪玩家列表 */
+export function loadTrackedPlayers(): TrackedPlayer[] {
+  try {
+    const raw = localStorage.getItem(TRACKED_PLAYERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is TrackedPlayer => Boolean(x && typeof x.steamId === 'string' && x.steamId.trim()))
+      .map((x) => ({
+        ...x,
+        steamId: String(x.steamId).trim(),
+        name: typeof x.name === 'string' && x.name.trim() ? x.name.trim() : String(x.steamId).trim(),
+        note: typeof x.note === 'string' ? x.note.slice(0, 60) : '',
+        addedAt: typeof x.addedAt === 'number' ? x.addedAt : Date.now(),
+        nameHistory: Array.isArray(x.nameHistory)
+          ? x.nameHistory.filter((n): n is string => typeof n === 'string' && Boolean(n.trim())).slice(0, 12)
+          : [typeof x.name === 'string' ? x.name : String(x.steamId)],
+      }))
+      .slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
+/** 持久化保存追踪玩家列表 */
+export function saveTrackedPlayers(list: TrackedPlayer[]): void {
+  try {
+    localStorage.setItem(TRACKED_PLAYERS_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch {
+    // 忽略受限环境存储异常
+  }
+}
+
+/** 读取追踪异动提醒日志 */
+export function loadTrackEvents(): TrackEvent[] {
+  try {
+    const raw = localStorage.getItem(TRACK_EVENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as TrackEvent[]).slice(0, 40) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 持久化追踪异动提醒日志 */
+export function saveTrackEvents(list: TrackEvent[]): void {
+  try {
+    localStorage.setItem(TRACK_EVENTS_KEY, JSON.stringify(list.slice(0, 40)));
+  } catch {
+    // 忽略受限环境存储异常
+  }
+}
+
+/** 读取本地 SteamID -> 昵称缓存（用于补齐战队成员展示名） */
+export function loadSteamNameCache(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(STEAM_NAMES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 记录 SteamID -> 昵称映射 */
+export function rememberSteamName(steamId: string, name: string): Record<string, string> {
+  const sid = steamId.trim();
+  const clean = name.trim();
+  const cache = loadSteamNameCache();
+  if (!sid || !clean || clean === '未知队友' || /^Steam #\d+$/i.test(clean)) return cache;
+  if (cache[sid] === clean) return cache;
+  const next: Record<string, string> = { ...cache, [sid]: clean };
+  const keys = Object.keys(next);
+  if (keys.length > 500) {
+    for (const k of keys.slice(0, keys.length - 500)) delete next[k];
+  }
+  try {
+    localStorage.setItem(STEAM_NAMES_KEY, JSON.stringify(next));
+  } catch {
+    // 忽略受限环境存储异常
+  }
+  return next;
 }

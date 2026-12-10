@@ -1,7 +1,8 @@
+use crate::app_settings::AppSettingsManager;
 use crate::local_engine::{resolve_default_data_dir, DEFAULT_GATEWAY_URL};
 use crate::rustplus_bot::BotSignal;
 use crate::rustplus_proto::{
-    AppEmpty, AppMarker, AppMessage, AppRequest, AppResponse, AppSendMessage, AppTeamInfo,
+    AppEmpty, AppMarker, AppMessage, AppRequest, AppResponse, AppSendMessage, AppTeamInfo, ClanInfo,
 };
 use crate::MutexExt;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -23,14 +24,21 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 /// Rust 地图坐标 → 网格坐标（例如 M14）
 pub fn grid_ref(x: f64, y: f64, world_size: u32) -> String {
+    grid_detail(x, y, world_size).0
+}
+
+/// Rust 地图坐标 → (网格编号如 M14, 格内九宫方位中文如 左上, 格内九宫方位英文如 NW)
+pub fn grid_detail(x: f64, y: f64, world_size: u32) -> (String, &'static str, &'static str) {
     if world_size == 0 || !x.is_finite() || !y.is_finite() {
-        return "—".to_string();
+        return ("—".to_string(), "", "");
     }
     let ws = world_size as f64;
     let cells = ((ws / 150.0).ceil() as i64).max(1);
     let cell_size = ws / cells as f64;
-    let col = ((x / cell_size).floor() as i64).clamp(0, cells - 1);
-    let row = (((ws - y) / cell_size).floor() as i64).clamp(0, cells - 1);
+    let gx = x / cell_size;
+    let gy = (ws - y) / cell_size;
+    let col = (gx.floor() as i64).clamp(0, cells - 1);
+    let row = (gy.floor() as i64).clamp(0, cells - 1);
 
     let mut n = col;
     let mut col_label = String::new();
@@ -42,7 +50,36 @@ pub fn grid_ref(x: f64, y: f64, world_size: u32) -> String {
             break;
         }
     }
-    format!("{col_label}{row}")
+    let grid = format!("{col_label}{row}");
+
+    let fx = (gx - col as f64).clamp(0.0, 0.9999);
+    let fy = (gy - row as f64).clamp(0.0, 0.9999);
+    let sx = if fx < 1.0 / 3.0 {
+        0
+    } else if fx < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    let sy = if fy < 1.0 / 3.0 {
+        0
+    } else if fy < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    let (zh, en) = match (sx, sy) {
+        (0, 0) => ("左上", "NW"),
+        (1, 0) => ("正北", "N"),
+        (2, 0) => ("右上", "NE"),
+        (0, 1) => ("正西", "W"),
+        (1, 1) => ("中心", "C"),
+        (2, 1) => ("正东", "E"),
+        (0, 2) => ("左下", "SW"),
+        (1, 2) => ("正南", "S"),
+        _ => ("右下", "SE"),
+    };
+    (grid, zh, en)
 }
 
 fn now_ms() -> u64 {
@@ -416,6 +453,24 @@ pub struct RustMemberItem {
     pub death_time: Option<u32>,
 }
 
+/// 战队成员条目（结合 Rust+ ClanInfo、队伍实时位置与 Steam 昵称缓存）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustClanMemberItem {
+    pub steam_id: String,
+    pub name: String,
+    pub role_name: String,
+    pub rank: i32,
+    pub is_online: bool,
+    pub is_in_team: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RustPlusState {
@@ -445,6 +500,7 @@ pub struct RustPlusState {
     pub clan_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clan_member_count: Option<usize>,
+    pub clan_members: Vec<RustClanMemberItem>,
     pub active_events: Vec<RustEventItem>,
     pub members: Vec<RustMemberItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -477,6 +533,7 @@ impl Default for RustPlusState {
             clan_tag: None,
             clan_name: None,
             clan_member_count: None,
+            clan_members: Vec::new(),
             active_events: Vec::new(),
             members: Vec::new(),
             error: None,
@@ -510,18 +567,58 @@ struct WsSession {
     pending: PendingRpcMap,
 }
 
+/// 缓存的 Rust+ 官方高清地形图与地标信息（按服务器与种子落盘缓存，进服仅拉一次）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RustMapMonument {
+    pub token: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedRustMap {
+    pub cache_key: String,
+    pub width: u32,
+    pub height: u32,
+    pub ocean_margin: i32,
+    pub map_size: u32,
+    pub jpg_image: Vec<u8>,
+    pub monuments: Vec<RustMapMonument>,
+    pub background: Option<String>,
+    pub fetched_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskMapMeta {
+    width: u32,
+    height: u32,
+    ocean_margin: i32,
+    map_size: u32,
+    monuments: Vec<RustMapMonument>,
+    background: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct RustPlusManager {
     data_dir: PathBuf,
     vault_file: PathBuf,
+    steam_names_file: PathBuf,
     http: reqwest::Client,
     vault: Arc<Mutex<RustVaultData>>,
     state: Arc<Mutex<RustPlusState>>,
+    steam_names: Arc<Mutex<HashMap<String, String>>>,
+    resolving_names: Arc<Mutex<BTreeSet<String>>>,
     session: Arc<Mutex<Option<WsSession>>>,
     connect_lock: Arc<tokio::sync::Mutex<()>>,
     next_session_id: Arc<AtomicU64>,
     seq: Arc<AtomicU32>,
     bot_tx: Arc<Mutex<Option<mpsc::UnboundedSender<BotSignal>>>>,
+    archive: Arc<Mutex<Option<AppSettingsManager>>>,
+    map_cache: Arc<Mutex<Option<CachedRustMap>>>,
+    live_markers: Arc<Mutex<Vec<AppMarker>>>,
+    fast_team_poll: Arc<AtomicBool>,
     user_disconnected: Arc<AtomicBool>,
     reconnect_gen: Arc<AtomicU64>,
     consecutive_refresh_failures: Arc<AtomicU32>,
@@ -534,6 +631,7 @@ impl RustPlusManager {
 
     pub fn with_data_dir(data_dir: PathBuf) -> Self {
         let vault_file = data_dir.join("rustplus-vault.json");
+        let steam_names_file = data_dir.join("steam-names.json");
         let mut loaded = fs::read_to_string(&vault_file)
             .ok()
             .and_then(|raw| serde_json::from_str::<RustVaultData>(&raw).ok())
@@ -542,18 +640,29 @@ impl RustPlusManager {
         if loaded.gateway_url.trim().is_empty() {
             loaded.gateway_url = default_gateway_url_str();
         }
+        let cached_names = fs::read_to_string(&steam_names_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+            .unwrap_or_default();
 
         Self {
             data_dir,
             vault_file,
+            steam_names_file,
             http: crate::rustplus_fcm::build_http_client(),
             vault: Arc::new(Mutex::new(loaded)),
             state: Arc::new(Mutex::new(RustPlusState::default())),
+            steam_names: Arc::new(Mutex::new(cached_names)),
+            resolving_names: Arc::new(Mutex::new(BTreeSet::new())),
             session: Arc::new(Mutex::new(None)),
             connect_lock: Arc::new(tokio::sync::Mutex::new(())),
             next_session_id: Arc::new(AtomicU64::new(1)),
             seq: Arc::new(AtomicU32::new(1)),
             bot_tx: Arc::new(Mutex::new(None)),
+            archive: Arc::new(Mutex::new(None)),
+            map_cache: Arc::new(Mutex::new(None)),
+            live_markers: Arc::new(Mutex::new(Vec::new())),
+            fast_team_poll: Arc::new(AtomicBool::new(false)),
             user_disconnected: Arc::new(AtomicBool::new(false)),
             reconnect_gen: Arc::new(AtomicU64::new(0)),
             consecutive_refresh_failures: Arc::new(AtomicU32::new(0)),
@@ -563,6 +672,189 @@ impl RustPlusManager {
     /// 绑定战局机器人信号发送端（无阻塞异步推送聊天广播、刷新与队友变更）
     pub fn set_bot_sender(&self, tx: mpsc::UnboundedSender<BotSignal>) {
         *self.bot_tx.lock_unpoison() = Some(tx);
+    }
+
+    /// 绑定 Rust+ 战局数据本地储存器（自动记录队友重生/死亡坐标、上下线、地图事件与聊天）
+    pub fn set_archive_manager(&self, mgr: AppSettingsManager) {
+        *self.archive.lock_unpoison() = Some(mgr);
+    }
+
+    /// 获取当前已配对用户的 SteamID64
+    pub fn get_self_steam_id(&self) -> String {
+        self.vault.lock_unpoison().steam_id.clone()
+    }
+
+    /// 获取内存中的当前服务器地图缓存
+    pub fn get_cached_map(&self) -> Option<CachedRustMap> {
+        self.map_cache.lock_unpoison().clone()
+    }
+
+    /// 获取最新地图标记列表（含精确浮点坐标，供悬浮小地图实时渲染）
+    pub fn get_live_markers(&self) -> Vec<AppMarker> {
+        self.live_markers.lock_unpoison().clone()
+    }
+
+    /// 控制是否启用 1.5s 高频队友坐标通道（仅在小地图显示且游戏前台时开启）
+    pub fn set_fast_team_poll(&self, enabled: bool) {
+        self.fast_team_poll.store(enabled, Ordering::Relaxed);
+    }
+
+    fn current_map_cache_key(&self) -> String {
+        let st = self.state.lock_unpoison();
+        let v = self.vault.lock_unpoison();
+        let srv = if !v.server_id.trim().is_empty() {
+            v.server_id.trim().to_string()
+        } else if !v.host.trim().is_empty() {
+            format!("{}_{}", v.host.trim(), v.port)
+        } else {
+            st.server_name.trim().to_string()
+        };
+        let clean_srv: String = srv
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .take(40)
+            .collect();
+        let seed = st.seed.unwrap_or(0);
+        let size = st.map_size;
+        format!("{clean_srv}_{size}_{seed}")
+    }
+
+    /// 拉取当前服务器官方 Rust+ 地图（优先命中内存与本地磁盘缓存，避免重复拉取大文件）
+    pub async fn fetch_map(&self, force: bool) -> Result<CachedRustMap, String> {
+        let (connected, map_size) = {
+            let st = self.state.lock_unpoison();
+            (st.connected, st.map_size)
+        };
+        if !connected {
+            return Err("尚未连接 Rust+ 服务器".to_string());
+        }
+        let cache_key = self.current_map_cache_key();
+        if !force {
+            if let Some(hit) = self.map_cache.lock_unpoison().clone() {
+                if hit.cache_key == cache_key && !hit.jpg_image.is_empty() {
+                    return Ok(hit);
+                }
+            }
+            // 尝试读取本地磁盘缓存
+            let map_dir = self.data_dir.join("maps");
+            let meta_path = map_dir.join(format!("{cache_key}.json"));
+            let jpg_path = map_dir.join(format!("{cache_key}.jpg"));
+            if let (Ok(meta_raw), Ok(jpg_bytes)) = (fs::read_to_string(&meta_path), fs::read(&jpg_path)) {
+                if !jpg_bytes.is_empty() {
+                    if let Ok(meta) = serde_json::from_str::<DiskMapMeta>(&meta_raw) {
+                        let cached = CachedRustMap {
+                            cache_key: cache_key.clone(),
+                            width: meta.width,
+                            height: meta.height,
+                            ocean_margin: meta.ocean_margin,
+                            map_size: if meta.map_size > 0 { meta.map_size } else { map_size.max(4000) },
+                            jpg_image: jpg_bytes,
+                            monuments: meta.monuments,
+                            background: meta.background,
+                            fetched_at_ms: now_ms(),
+                        };
+                        *self.map_cache.lock_unpoison() = Some(cached.clone());
+                        return Ok(cached);
+                    }
+                }
+            }
+        }
+
+        let resp = self
+            .send_rpc(
+                AppRequest {
+                    get_map: Some(AppEmpty {}),
+                    ..Default::default()
+                },
+                18_000,
+            )
+            .await?;
+        let app_map = resp.map.ok_or_else(|| "服务器未返回地图数据".to_string())?;
+        if app_map.jpg_image.is_empty() || app_map.width == 0 || app_map.height == 0 {
+            return Err("返回的地图图像为空".to_string());
+        }
+        let monuments: Vec<RustMapMonument> = app_map
+            .monuments
+            .into_iter()
+            .map(|m| RustMapMonument {
+                token: m.token,
+                x: m.x,
+                y: m.y,
+            })
+            .collect();
+        let effective_size = if map_size > 0 { map_size } else { 4000 };
+        let cached = CachedRustMap {
+            cache_key: cache_key.clone(),
+            width: app_map.width,
+            height: app_map.height,
+            ocean_margin: app_map.ocean_margin,
+            map_size: effective_size,
+            jpg_image: app_map.jpg_image,
+            monuments: monuments.clone(),
+            background: app_map.background.clone(),
+            fetched_at_ms: now_ms(),
+        };
+        *self.map_cache.lock_unpoison() = Some(cached.clone());
+
+        // 异步/顺手落盘缓存，下次重连秒开
+        let map_dir = self.data_dir.join("maps");
+        let _ = fs::create_dir_all(&map_dir);
+        let meta = DiskMapMeta {
+            width: cached.width,
+            height: cached.height,
+            ocean_margin: cached.ocean_margin,
+            map_size: cached.map_size,
+            monuments,
+            background: cached.background.clone(),
+        };
+        if let Ok(meta_json) = serde_json::to_string(&meta) {
+            let _ = fs::write(map_dir.join(format!("{cache_key}.json")), meta_json);
+            let _ = fs::write(map_dir.join(format!("{cache_key}.jpg")), &cached.jpg_image);
+        }
+
+        Ok(cached)
+    }
+
+    /// 极轻量高频队友位置同步（仅 1 次 get_team_info，供置顶小地图 1.5s 实时跟随）
+    pub async fn refresh_team_fast(&self) {
+        if !self.state.lock_unpoison().connected {
+            return;
+        }
+        if let Ok(resp) = self
+            .send_rpc(
+                AppRequest {
+                    get_team_info: Some(AppEmpty {}),
+                    ..Default::default()
+                },
+                3500,
+            )
+            .await
+        {
+            if let Some(ti) = resp.team_info {
+                let next_state = {
+                    let mut st = self.state.lock_unpoison();
+                    Self::apply_team_info(&mut st, &ti);
+                    st.clone()
+                };
+                self.record_archive_state(&next_state);
+                self.emit_bot(BotSignal::TeamChanged { state: next_state });
+            }
+        }
+    }
+
+    fn record_archive_state(&self, state: &RustPlusState) {
+        let arc = self.archive.lock_unpoison().clone();
+        if let Some(mgr) = arc {
+            mgr.record_state_update(state);
+        }
+    }
+
+    fn record_archive_chat(&self, channel: &str, steam_id: u64, name: &str, message: &str) {
+        let arc = self.archive.lock_unpoison().clone();
+        if let Some(mgr) = arc {
+            let st = self.state.lock_unpoison().clone();
+            mgr.record_chat(&st, channel, steam_id, name, message);
+        }
     }
 
     fn emit_bot(&self, sig: BotSignal) {
@@ -902,6 +1194,20 @@ impl RustPlusManager {
         }
     }
 
+    /// 仅供本机私有 OwnerHandoff 同步当前连接服务器凭证到用户自有 VPS（绝不暴露给普通接口）
+    pub(crate) fn export_vault_for_owner_handoff(&self) -> serde_json::Value {
+        let v = self.vault.lock_unpoison();
+        serde_json::json!({
+            "steamId": v.steam_id,
+            "playerToken": v.player_token,
+            "serverId": v.server_id,
+            "authToken": v.auth_token,
+            "host": v.host,
+            "port": v.port,
+            "useProxy": v.use_proxy,
+        })
+    }
+
     /// 读取当前保险箱中保存的 AuthToken（仅限后端推送通道使用，不透出给前端）
     pub fn get_auth_token(&self) -> Option<String> {
         let v = self.vault.lock_unpoison();
@@ -1077,7 +1383,9 @@ impl RustPlusManager {
             .members
             .iter()
             .map(|m| {
-                let is_alive = m.is_alive.unwrap_or(true);
+                // Facepunch Rust+ 协议中 isOnline / isAlive 为 optional bool（默认 false），
+                // 玩家死亡时服务端会省略 tag 7，因此缺省必须按 false（已死亡）解析，与 is_online 保持一致
+                let is_alive = m.is_alive.unwrap_or(false);
                 let sid = m.steam_id.to_string();
                 RustMemberItem {
                     is_leader: sid == leader_id,
@@ -1098,6 +1406,235 @@ impl RustPlusManager {
                 }
             })
             .collect();
+
+        // 同步刷新已有战队成员列表中的队伍状态与网格坐标
+        if !state.clan_members.is_empty() {
+            let team_map: HashMap<&str, &RustMemberItem> = state
+                .members
+                .iter()
+                .map(|m| (m.steam_id.as_str(), m))
+                .collect();
+            for cm in &mut state.clan_members {
+                if let Some(tm) = team_map.get(cm.steam_id.as_str()) {
+                    cm.is_in_team = true;
+                    cm.is_online = tm.is_online;
+                    cm.grid = Some(tm.grid.clone());
+                    if !tm.name.is_empty() && tm.name != "未知队友" {
+                        cm.name = tm.name.clone();
+                    }
+                } else {
+                    cm.is_in_team = false;
+                    cm.grid = None;
+                }
+            }
+        }
+    }
+
+    fn persist_steam_names(&self, names: &HashMap<String, String>) {
+        let _ = fs::create_dir_all(&self.data_dir);
+        if let Ok(json) = serde_json::to_string(names) {
+            let _ = fs::write(&self.steam_names_file, json);
+        }
+    }
+
+    fn remember_steam_names(&self, pairs: &[(String, String)]) {
+        let mut changed = false;
+        let snapshot = {
+            let mut cache = self.steam_names.lock_unpoison();
+            for (sid, name) in pairs {
+                let clean = name.trim();
+                if sid.len() < 15 || clean.is_empty() || clean == "未知队友" {
+                    continue;
+                }
+                if cache.get(sid).map(|v| v.as_str()) != Some(clean) {
+                    cache.insert(sid.clone(), clean.to_string());
+                    changed = true;
+                }
+            }
+            if changed { Some(cache.clone()) } else { None }
+        };
+        if let Some(map) = snapshot {
+            self.persist_steam_names(&map);
+        }
+    }
+
+    /// 合并 Rust+ ClanInfo、当前队伍成员与本地 Steam 昵称缓存，返回尚未解析昵称的 SteamID 列表
+    fn apply_clan_info(&self, state: &mut RustPlusState, ci: &ClanInfo) -> Vec<String> {
+        state.clan_name = if ci.name.is_empty() {
+            None
+        } else {
+            Some(ci.name.clone())
+        };
+        state.clan_member_count = Some(ci.members.len());
+
+        let role_map: HashMap<i32, (String, i32)> = ci
+            .roles
+            .iter()
+            .map(|r| (r.role_id, (r.name.clone(), r.rank)))
+            .collect();
+
+        let team_map: HashMap<&str, &RustMemberItem> = state
+            .members
+            .iter()
+            .map(|m| (m.steam_id.as_str(), m))
+            .collect();
+
+        let name_cache = self.steam_names.lock_unpoison().clone();
+        let mut missing_ids = Vec::new();
+        let mut items: Vec<RustClanMemberItem> = ci
+            .members
+            .iter()
+            .map(|m| {
+                let sid = m.steam_id.to_string();
+                let (role_name, rank) = role_map
+                    .get(&m.role_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if m.steam_id == ci.creator {
+                            ("Leader".to_string(), 1)
+                        } else {
+                            (String::new(), 99)
+                        }
+                    });
+                let tm = team_map.get(sid.as_str()).copied();
+                let is_in_team = tm.is_some();
+                let is_online = tm.map(|t| t.is_online).unwrap_or(false) || m.online.unwrap_or(false);
+                let grid = tm.map(|t| t.grid.clone());
+                let resolved_name = tm
+                    .and_then(|t| {
+                        let n = t.name.trim();
+                        if !n.is_empty() && n != "未知队友" {
+                            Some(n.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| name_cache.get(&sid).cloned());
+
+                let name = match resolved_name {
+                    Some(n) => n,
+                    None => {
+                        missing_ids.push(sid.clone());
+                        let tail = if sid.len() > 4 { &sid[sid.len() - 4..] } else { &sid };
+                        format!("Steam #{tail}")
+                    }
+                };
+                let notes = m
+                    .notes
+                    .as_ref()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                RustClanMemberItem {
+                    steam_id: sid,
+                    name,
+                    role_name,
+                    rank,
+                    is_online,
+                    is_in_team,
+                    grid,
+                    last_seen: if m.last_seen > 0 { Some(m.last_seen) } else { None },
+                    notes,
+                }
+            })
+            .collect();
+
+        items.sort_by(|a, b| {
+            b.is_online
+                .cmp(&a.is_online)
+                .then_with(|| b.is_in_team.cmp(&a.is_in_team))
+                .then_with(|| a.rank.cmp(&b.rank))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        state.clan_members = items;
+        missing_ids
+    }
+
+    /// 后台按需从 Steam XML 接口补齐战队成员的实时昵称（低速限流 + 本地持久化缓存）
+    fn spawn_resolve_steam_names(&self, missing_ids: Vec<String>) {
+        if missing_ids.is_empty() {
+            return;
+        }
+        let to_fetch: Vec<String> = {
+            let mut inflight = self.resolving_names.lock_unpoison();
+            let mut list = Vec::new();
+            for sid in missing_ids {
+                if inflight.insert(sid.clone()) {
+                    list.push(sid);
+                }
+                if list.len() >= 30 {
+                    break;
+                }
+            }
+            list
+        };
+        if to_fetch.is_empty() {
+            return;
+        }
+
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            static XML_NAME_RE: OnceLock<Regex> = OnceLock::new();
+            let re = XML_NAME_RE.get_or_init(|| {
+                Regex::new(r"<steamID><!\[CDATA\[([^\]]+)\]\]></steamID>|<steamID>([^<]+)</steamID>")
+                    .expect("valid xml steamID regex")
+            });
+
+            let mut resolved_pairs: Vec<(String, String)> = Vec::new();
+            for sid in &to_fetch {
+                let url = format!("https://steamcommunity.com/profiles/{sid}/?xml=1");
+                if let Ok(resp) = mgr
+                    .http
+                    .get(&url)
+                    .timeout(Duration::from_secs(6))
+                    .header("User-Agent", "ScrapBox/0.5.3")
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(body) = resp.text().await {
+                            if let Some(cap) = re.captures(&body) {
+                                let raw = cap
+                                    .get(1)
+                                    .or_else(|| cap.get(2))
+                                    .map(|m| m.as_str().trim())
+                                    .unwrap_or("");
+                                if !raw.is_empty() {
+                                    resolved_pairs.push((sid.clone(), raw.to_string()));
+                                }
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+
+            if !resolved_pairs.is_empty() {
+                mgr.remember_steam_names(&resolved_pairs);
+                let map: HashMap<&str, &str> = resolved_pairs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let mut st = mgr.state.lock_unpoison();
+                for cm in &mut st.clan_members {
+                    if let Some(real_name) = map.get(cm.steam_id.as_str()) {
+                        cm.name = (*real_name).to_string();
+                    }
+                }
+                st.clan_members.sort_by(|a, b| {
+                    b.is_online
+                        .cmp(&a.is_online)
+                        .then_with(|| b.is_in_team.cmp(&a.is_in_team))
+                        .then_with(|| a.rank.cmp(&b.rank))
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+            }
+
+            let mut inflight = mgr.resolving_names.lock_unpoison();
+            for sid in to_fetch {
+                inflight.remove(&sid);
+            }
+        });
     }
 
     async fn send_rpc(&self, mut req: AppRequest, timeout_ms: u64) -> Result<AppResponse, String> {
@@ -1196,6 +1733,8 @@ impl RustPlusManager {
 
         let mut fetched_server_name: Option<String> = None;
         let mut raw_markers: Option<Vec<AppMarker>> = None;
+        let mut team_name_pairs: Vec<(String, String)> = Vec::new();
+        let mut missing_clan_ids: Vec<String> = Vec::new();
         let out = {
             let mut st = self.state.lock_unpoison();
             if let Ok(resp) = info_res {
@@ -1228,11 +1767,15 @@ impl RustPlusManager {
             if let Ok(resp) = team_res {
                 if let Some(ti) = resp.team_info {
                     Self::apply_team_info(&mut st, &ti);
+                    for m in &st.members {
+                        team_name_pairs.push((m.steam_id.clone(), m.name.clone()));
+                    }
                 }
             }
             if let Ok(resp) = marker_res {
                 if let Some(mm) = resp.map_markers {
                     raw_markers = Some(mm.markers.clone());
+                    *self.live_markers.lock_unpoison() = mm.markers.clone();
                     let ws = if st.map_size > 0 { st.map_size } else { 4000 };
                     let mut events = Vec::new();
                     for mk in mm.markers {
@@ -1258,8 +1801,11 @@ impl RustPlusManager {
             }
             if let Ok(resp) = clan_res {
                 if let Some(ci) = resp.clan_info.and_then(|c| c.clan_info) {
-                    st.clan_name = if ci.name.is_empty() { None } else { Some(ci.name) };
-                    st.clan_member_count = Some(ci.members.len());
+                    missing_clan_ids = self.apply_clan_info(&mut st, &ci);
+                } else {
+                    st.clan_name = None;
+                    st.clan_member_count = None;
+                    st.clan_members.clear();
                 }
             }
 
@@ -1270,6 +1816,13 @@ impl RustPlusManager {
             }
             st.clone()
         };
+
+        if !team_name_pairs.is_empty() {
+            self.remember_steam_names(&team_name_pairs);
+        }
+        if !missing_clan_ids.is_empty() {
+            self.spawn_resolve_steam_names(missing_clan_ids);
+        }
 
         if !any_core_ok {
             let fails = self
@@ -1286,6 +1839,7 @@ impl RustPlusManager {
         if let Some(ref name) = fetched_server_name {
             self.upsert_saved_server(Some(name));
         }
+        self.record_archive_state(&out);
         self.emit_bot(BotSignal::SnapshotUpdated {
             state: out.clone(),
             markers: raw_markers,
@@ -1441,27 +1995,43 @@ impl RustPlusManager {
                                     }
                                     if let Some(bc) = app_msg.broadcast {
                                         let mut team_changed_state: Option<RustPlusState> = None;
+                                        let mut bc_name_pairs: Vec<(String, String)> = Vec::new();
+                                        let mut bc_missing_clan_ids: Vec<String> = Vec::new();
                                         let team_msg = bc.team_message.and_then(|tm| tm.message);
                                         let clan_msg = bc.clan_message.and_then(|cm| cm.message);
                                         {
                                             let mut st = mgr_r.state.lock_unpoison();
                                             if let Some(tc) = bc.team_changed {
                                                 Self::apply_team_info(&mut st, &tc.team_info);
+                                                for m in &st.members {
+                                                    bc_name_pairs.push((m.steam_id.clone(), m.name.clone()));
+                                                }
                                                 st.last_sync_at = Some(now_ms());
                                                 team_changed_state = Some(st.clone());
                                             }
                                             if let Some(ci) = bc.clan_changed.and_then(|c| c.clan_info) {
-                                                if !ci.name.is_empty() {
-                                                    st.clan_name = Some(ci.name);
-                                                }
-                                                st.clan_member_count = Some(ci.members.len());
+                                                bc_missing_clan_ids = mgr_r.apply_clan_info(&mut st, &ci);
                                                 st.last_sync_at = Some(now_ms());
                                             }
                                         }
+                                        if let Some(ref tm) = team_msg {
+                                            bc_name_pairs.push((tm.steam_id.to_string(), tm.name.clone()));
+                                        }
+                                        if let Some(ref cm) = clan_msg {
+                                            bc_name_pairs.push((cm.steam_id.to_string(), cm.name.clone()));
+                                        }
+                                        if !bc_name_pairs.is_empty() {
+                                            mgr_r.remember_steam_names(&bc_name_pairs);
+                                        }
+                                        if !bc_missing_clan_ids.is_empty() {
+                                            mgr_r.spawn_resolve_steam_names(bc_missing_clan_ids);
+                                        }
                                         if let Some(st_snapshot) = team_changed_state {
+                                            mgr_r.record_archive_state(&st_snapshot);
                                             mgr_r.emit_bot(BotSignal::TeamChanged { state: st_snapshot });
                                         }
                                         if let Some(tm) = team_msg {
+                                            mgr_r.record_archive_chat("team", tm.steam_id, &tm.name, &tm.message);
                                             mgr_r.emit_bot(BotSignal::ChatReceived {
                                                 channel: "team",
                                                 steam_id: tm.steam_id,
@@ -1471,6 +2041,7 @@ impl RustPlusManager {
                                             });
                                         }
                                         if let Some(cm) = clan_msg {
+                                            mgr_r.record_archive_chat("clan", cm.steam_id, &cm.name, &cm.message);
                                             mgr_r.emit_bot(BotSignal::ChatReceived {
                                                 channel: "clan",
                                                 steam_id: cm.steam_id,
@@ -1587,14 +2158,18 @@ impl RustPlusManager {
         });
         let state_after = self.refresh().await;
 
-        // 45s 心跳 + 8s 周期状态同步（及时捕获地图刷新、售卖机与队友动态）
+        // 45s 心跳 + 8s 周期全量状态同步 + 3s 常规队友状态同步 + 1.5s 小地图高频位置通道
         let mgr_hb = self.clone();
         let stop_hb = stop_notify.clone();
         tokio::spawn(async move {
             let mut hb_tick = tokio::time::interval(Duration::from_secs(45));
             let mut sync_tick = tokio::time::interval(Duration::from_secs(8));
+            let mut team_tick = tokio::time::interval(Duration::from_secs(3));
+            let mut fast_tick = tokio::time::interval(Duration::from_millis(1500));
             hb_tick.tick().await;
             sync_tick.tick().await;
+            team_tick.tick().await;
+            fast_tick.tick().await;
             loop {
                 tokio::select! {
                     _ = hb_tick.tick() => {
@@ -1602,6 +2177,16 @@ impl RustPlusManager {
                     }
                     _ = sync_tick.tick() => {
                         let _ = mgr_hb.refresh().await;
+                    }
+                    _ = team_tick.tick() => {
+                        if !mgr_hb.fast_team_poll.load(Ordering::Relaxed) {
+                            mgr_hb.refresh_team_fast().await;
+                        }
+                    }
+                    _ = fast_tick.tick() => {
+                        if mgr_hb.fast_team_poll.load(Ordering::Relaxed) {
+                            mgr_hb.refresh_team_fast().await;
+                        }
                     }
                     _ = stop_hb.notified() => break,
                 }
@@ -1631,6 +2216,7 @@ impl RustPlusManager {
             st.clone()
         };
         if had_session {
+            self.live_markers.lock_unpoison().clear();
             self.emit_bot(BotSignal::Disconnected);
         }
         next
@@ -2088,6 +2674,47 @@ mod tests {
         let decoded_msg = AppMessage::decode(m_bytes.as_slice()).unwrap();
         let tc = decoded_msg.broadcast.unwrap().team_changed.unwrap();
         assert_eq!(tc.team_info.members[0].name, "Kestrel");
+    }
+
+    #[test]
+    fn test_apply_team_info_omitted_is_alive_defaults_to_dead() {
+        let mut st = RustPlusState {
+            map_size: 4000,
+            ..Default::default()
+        };
+        let ti = AppTeamInfo {
+            leader_steam_id: 76561199003043472,
+            members: vec![
+                AppTeamMember {
+                    steam_id: 76561199003043472,
+                    name: "AlivePlayer".to_string(),
+                    x: 2000.0,
+                    y: 2000.0,
+                    is_online: Some(true),
+                    spawn_time: Some(100),
+                    is_alive: Some(true),
+                    death_time: None,
+                },
+                AppTeamMember {
+                    steam_id: 76561199003043473,
+                    name: "DeadOmitted".to_string(),
+                    x: 1500.0,
+                    y: 2500.0,
+                    is_online: Some(true),
+                    spawn_time: Some(100),
+                    // 服务端序列化 false 时省略 optional bool tag 7
+                    is_alive: None,
+                    death_time: Some(180),
+                },
+            ],
+        };
+        RustPlusManager::apply_team_info(&mut st, &ti);
+        assert_eq!(st.members.len(), 2);
+        assert!(st.members[0].is_alive);
+        assert_eq!(st.members[0].hp, 100);
+        assert!(!st.members[1].is_alive);
+        assert_eq!(st.members[1].hp, 0);
+        assert_eq!(st.members[1].death_time, Some(180));
     }
 
     #[test]

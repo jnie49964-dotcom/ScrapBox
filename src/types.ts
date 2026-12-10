@@ -1,12 +1,13 @@
-/** 完整窗口内的五个页面 */
-export type View = 'rustplus' | 'player' | 'translate' | 'bot' | 'models';
+/** 完整窗口内的七个页面 */
+export type View = 'rustplus' | 'minimap' | 'player' | 'translate' | 'bot' | 'instrument' | 'models';
 export type UiLang = 'zh-CN' | 'en' | 'ru';
 export type UiLangPref = 'auto' | UiLang;
 export type CloseAction = 'ask' | 'tray' | 'exit';
 export type TranslationTier = 'local' | 'hybrid' | 'custom';
 export type DsRoutePolicy = 'smart' | 'always';
 export type CustomApiPolicy = 'always' | 'smart';
-export type TranslateRoute = 'l0' | 'local_v3' | 'cloud' | 'hybrid_cloud' | 'custom' | 'hybrid_custom';
+export type TranslateRoute = 'l0' | 'local_v3' | 'local_v4_tg4b' | 'cloud' | 'hybrid_cloud' | 'custom' | 'hybrid_custom';
+export type ComputeMode = 'gpu' | 'balanced' | 'igpu' | 'cpu';
 export type TargetLang = 'zh-CN' | 'en' | 'ru' | 'ja' | 'ko';
 export type SourceLang = 'auto' | TargetLang;
 export type SendChannel = 'team' | 'clan' | 'auto';
@@ -161,8 +162,12 @@ export interface LocalEngineStatus {
   installed: boolean;
   running: boolean;
   engineAvailable?: boolean;
-  computeMode?: 'gpu' | 'cpu';
-  activeDevice?: 'gpu' | 'cpu' | 'idle';
+  computeMode?: ComputeMode;
+  activeDevice?: ComputeMode | 'idle';
+  activeModelId?: string;
+  modelFamily?: 'hymt' | 'translategemma';
+  installedModels?: string[];
+  idleUnloadMinutes?: number;
   modelName: string;
   quant: string;
   enginePath: string;
@@ -213,6 +218,18 @@ export interface TeamMember {
   clanRole?: string;
 }
 
+export interface ClanMember {
+  steamId: string;
+  name: string;
+  roleName: string;
+  rank: number;
+  isOnline: boolean;
+  isInTeam: boolean;
+  grid?: string;
+  lastSeen?: number;
+  notes?: string;
+}
+
 export interface ClanMessage {
   id: string;
   channel: 'team' | 'clan' | 'local_test';
@@ -251,6 +268,7 @@ export interface RustPlusState {
   clanTag?: string;
   clanName?: string;
   clanMemberCount?: number;
+  clanMembers?: ClanMember[];
   activeEvents?: MapEventMarker[];
   mode?: 'relay' | 'proxy' | 'direct' | null;
   viaGateway?: boolean;
@@ -481,6 +499,8 @@ export interface ToastItem {
   message: string;
 }
 
+export type BroadcastLang = 'zh' | 'en' | 'zh+en';
+
 export interface BotCommandSettings {
   serverEnabled: boolean;
   serverAlias: string;
@@ -490,6 +510,8 @@ export interface BotCommandSettings {
   eventsAlias: string;
   teamEnabled: boolean;
   teamAlias: string;
+  afkEnabled: boolean;
+  afkAlias: string;
   shopEnabled: boolean;
   shopAlias: string;
   translateEnabled: boolean;
@@ -532,6 +554,7 @@ export interface BotChatTranslateSettings {
 export interface BotConfig {
   enabled: boolean;
   channel: SendChannel;
+  broadcastLang: BroadcastLang;
   commandPrefix: string;
   messagePrefix: string;
   commands: BotCommandSettings;
@@ -588,4 +611,187 @@ export interface BotStatusResponse {
   serverName: string;
   clanName?: string;
   selfSteamId: string;
+}
+
+/* ---- 追踪玩家与状态异动监控 ---- */
+
+export type TrackEventKind = 'name_changed' | 'came_online' | 'went_offline' | 'new_ban' | 'hours_up';
+
+export interface TrackEvent {
+  id: string;
+  steamId: string;
+  playerName: string;
+  kind: TrackEventKind;
+  summary: string;
+  at: number; // unix ms
+  read?: boolean;
+}
+
+export interface TrackedPlayer {
+  steamId: string;
+  name: string;
+  note: string;
+  addedAt: number;
+  lastCheckedAt?: number;
+  status?: PlayerStats['status'];
+  currentServer?: string;
+  hoursPlayed?: number;
+  hoursRecent2w?: number;
+  vacBans?: number;
+  gameBans?: number;
+  nameHistory: string[];
+  lastError?: string;
+}
+
+/* ---- 桌面端全局设置（软件渲染模式 + Rust+ 战局数据本地储存） ---- */
+
+export type RenderMode = 'hybrid' | 'cpu' | 'gpu';
+
+export interface DesktopAppSettings {
+  renderMode: RenderMode;
+  activeRenderMode: RenderMode;
+  restartRequired: boolean;
+  archiveEnabled: boolean;
+  archiveDir: string;
+  defaultArchiveDir: string;
+  effectiveArchiveDir: string;
+}
+
+export type ArchiveRecordKind = 'death' | 'respawn' | 'online' | 'offline' | 'event' | 'chat' | 'snapshot';
+
+export interface RustPlusArchiveRecord {
+  id: string;
+  kind: ArchiveRecordKind;
+  timestampMs: number;
+  serverName: string;
+  map?: string;
+  seed?: number;
+  steamId?: string;
+  playerName?: string;
+  grid?: string;
+  x?: number;
+  y?: number;
+  detail?: string;
+  channel?: string;
+}
+
+export interface RustPlusArchiveSummary {
+  enabled: boolean;
+  dir: string;
+  filePath: string;
+  fileSizeBytes: number;
+  totalCount: number;
+  counts: {
+    death: number;
+    respawn: number;
+    online: number;
+    offline: number;
+    event: number;
+    chat: number;
+    snapshot: number;
+  };
+  recent: RustPlusArchiveRecord[];
+}
+
+/* ---- Rust 乐器自动演奏（实时 MIDI + 原生 instruments 目录） ---- */
+
+export type MidiLoopMode = 'none' | 'single' | 'playlist';
+
+export interface MidiDeviceItem {
+  id: number;
+  name: string;
+  isVirtual: boolean;
+  isSynth: boolean;
+}
+
+export interface MidiTrackInfo {
+  index: number;
+  name: string;
+  instrument: string;
+  channel: number;
+  isPercussion: boolean;
+  noteCount: number;
+  minNote: number;
+  maxNote: number;
+}
+
+export interface MidiSongInfo {
+  id: string;
+  title: string;
+  filename: string;
+  source: 'builtin' | 'custom' | 'rust';
+  durationMs: number;
+  bpm: number;
+  noteCount: number;
+  tracks: MidiTrackInfo[];
+  exportedName?: string | null;
+}
+
+export interface MidiPlaybackStatus {
+  playing: boolean;
+  paused: boolean;
+  songId?: string | null;
+  songTitle?: string | null;
+  positionMs: number;
+  durationMs: number;
+  deviceId?: number | null;
+  deviceName?: string | null;
+  speed: number;
+  transpose: number;
+  loopMode: MidiLoopMode;
+  clampRustRange: boolean;
+  enabledTracks: number[];
+  error?: string | null;
+}
+
+export interface MidiOverviewResponse {
+  ok: boolean;
+  devices: MidiDeviceItem[];
+  hasVirtualPort: boolean;
+  loopmidiInstalled?: boolean;
+  loopmidiBundled?: boolean;
+  rustInstrumentsDir?: string | null;
+  customRustDir: string;
+  songs: MidiSongInfo[];
+  playback: MidiPlaybackStatus;
+}
+
+/* ---- Rust+ 无感置顶透明战术小地图 ---- */
+
+export type MinimapAnchor = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+export type MinimapShape = 'circle' | 'square-fade' | 'rounded';
+export type MinimapStyle = 'native' | 'night';
+
+export interface MinimapConfig {
+  enabled: boolean;
+  onlyInGame: boolean;
+  anchor: MinimapAnchor;
+  shape: MinimapShape;
+  mapStyle: MinimapStyle;
+  followPlayer: boolean;
+  sizePct: number;
+  zoom: number;
+  opacity: number;
+  showGrid: boolean;
+  showMonuments: boolean;
+  showNames: boolean;
+  showEvents: boolean;
+  showVending: boolean;
+  showFooter: boolean;
+  hideOnBigMap: boolean;
+  fadeOnCursor: boolean;
+  fadeOnAds: boolean;
+}
+
+export interface MinimapStatusSnapshot {
+  config: MinimapConfig;
+  overlayVisible: boolean;
+  gameForeground: boolean;
+  mapLoaded: boolean;
+  mapWidth: number;
+  mapHeight: number;
+  monumentCount: number;
+  targetResolution: string;
+  overlaySizePx: number;
+  lastError?: string | null;
 }

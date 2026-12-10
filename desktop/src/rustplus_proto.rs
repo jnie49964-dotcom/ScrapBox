@@ -31,6 +31,8 @@ pub struct AppRequest {
     pub get_info: Option<AppEmpty>,
     #[prost(message, optional, tag = "9")]
     pub get_time: Option<AppEmpty>,
+    #[prost(message, optional, tag = "10")]
+    pub get_map: Option<AppEmpty>,
     #[prost(message, optional, tag = "11")]
     pub get_team_info: Option<AppEmpty>,
     #[prost(message, optional, tag = "13")]
@@ -77,6 +79,32 @@ pub struct AppTime {
     pub sunset: f32,
     #[prost(float, required, tag = "5")]
     pub time: f32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct AppMapMonument {
+    #[prost(string, required, tag = "1")]
+    pub token: String,
+    #[prost(float, required, tag = "2")]
+    pub x: f32,
+    #[prost(float, required, tag = "3")]
+    pub y: f32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct AppMap {
+    #[prost(uint32, required, tag = "1")]
+    pub width: u32,
+    #[prost(uint32, required, tag = "2")]
+    pub height: u32,
+    #[prost(bytes = "vec", required, tag = "3")]
+    pub jpg_image: Vec<u8>,
+    #[prost(int32, required, tag = "4")]
+    pub ocean_margin: i32,
+    #[prost(message, repeated, tag = "5")]
+    pub monuments: Vec<AppMapMonument>,
+    #[prost(string, optional, tag = "6")]
+    pub background: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -152,6 +180,16 @@ pub struct AppMapMarkers {
 }
 
 #[derive(Clone, PartialEq, Message)]
+pub struct ClanRole {
+    #[prost(int32, required, tag = "1")]
+    pub role_id: i32,
+    #[prost(int32, required, tag = "2")]
+    pub rank: i32,
+    #[prost(string, required, tag = "3")]
+    pub name: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
 pub struct ClanMember {
     #[prost(uint64, required, tag = "1")]
     pub steam_id: u64,
@@ -161,6 +199,10 @@ pub struct ClanMember {
     pub joined: i64,
     #[prost(int64, required, tag = "4")]
     pub last_seen: i64,
+    #[prost(string, optional, tag = "5")]
+    pub notes: Option<String>,
+    #[prost(bool, optional, tag = "6")]
+    pub online: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -173,6 +215,8 @@ pub struct ClanInfo {
     pub created: i64,
     #[prost(uint64, required, tag = "4")]
     pub creator: u64,
+    #[prost(message, repeated, tag = "10")]
+    pub roles: Vec<ClanRole>,
     #[prost(message, repeated, tag = "11")]
     pub members: Vec<ClanMember>,
 }
@@ -195,6 +239,8 @@ pub struct AppResponse {
     pub info: Option<AppInfo>,
     #[prost(message, optional, tag = "7")]
     pub time: Option<AppTime>,
+    #[prost(message, optional, tag = "8")]
+    pub map: Option<AppMap>,
     #[prost(message, optional, tag = "9")]
     pub team_info: Option<AppTeamInfo>,
     #[prost(message, optional, tag = "13")]

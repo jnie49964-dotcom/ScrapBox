@@ -5,8 +5,8 @@
     <a href="README.md">简体中文</a> · <strong>English</strong> · <a href="https://jnie49964-dotcom.github.io/ScrapBox/">Official Website</a>
   </p>
   <p>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.4.0.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_Setup_v0.4.0-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
-    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.0-22262e?style=for-the-badge" alt="Release v0.4.0" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.3.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_Setup_v0.5.3-e05a2b?style=for-the-badge&logo=windows" alt="Download Installer" /></a>
+    <a href="https://github.com/jnie49964-dotcom/ScrapBox/releases/latest"><img src="https://img.shields.io/badge/Release-v0.5.3-22262e?style=for-the-badge&logo=github" alt="Release v0.5.3" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-3b4252?style=for-the-badge" alt="License" /></a>
   </p>
 </div>
@@ -15,7 +15,7 @@
 
 ## Overview
 
-**ScrapBox** is a native Windows companion client for *Rust* built on Rust and WebView2. It consolidates **stateless Rust+ pairing and WebSocket relay**, **hybrid local/cloud neural translation**, **bidirectional in-game chat translation**, **squad & server status broadcasts**, and **player profile lookup** into a sub-7 MB standalone binary—operating strictly via official Rust+ protocols without touching game memory or processes.
+**ScrapBox** is a native Windows companion client for *Rust* built on Rust and WebView2. It consolidates **stateless Rust+ pairing and WebSocket relay**, a **non-intrusive Win32 native minimap overlay**, **hybrid local/cloud neural translation (powered by ScrapBox-MT v6.0)**, **bidirectional in-game chat translation & squad telemetry**, a **75-song built-in Rust instrument MIDI player**, and **player 5-axis telemetry charts & match archives** into one standalone binary—operating strictly via official Rust+ protocols without touching game memory or processes.
 
 ---
 
@@ -23,22 +23,23 @@
 
 | Module | Technical Summary |
 | :--- | :--- |
-| **Stateless Rust+ Relay & Multi-Server Vault** | Provides cloud SSE pairing relay and automatic WebSocket fallback for restricted network environments, paired with startup auto-connect, exponential-backoff reconnect, and isolated per-server credential storage. |
-| **Three-Tier Bidirectional Translation** | Built-in **191-term Rust glossary** and L0 noise filters across **Local Offline** (`1.8B Q5_K_M` native Prompt v3, GPU or 0-VRAM CPU), **DeepSeek API Boost** (8-feature confidence router), and **Custom API** (DPAPI-encrypted OpenAI-compatible BYOK), shared seamlessly between the UI and in-game chat bot. |
-| **Squad Telemetry & Server Commands** | Tracks teammate online/offline, death, and AFK transitions with live grid coordinates, answers in-game chat commands for population and day/night timers, and includes `not_found`/`no_clan` circuit-breaker guards. |
-| **Minimal Native Footprint & Security** | `4.05 MB` installer; automatic **ZH / EN / RU** UI localization synced with Windows system language; strict CSRF/Host guards on local loopback APIs, Windows Job Object lifecycle binding, and zero server-side credential persistence. |
+| **Stateless Rust+ Relay & Multi-Server Vault** | Provides cloud SSE pairing relay, one-click Chrome extension pairing, and automatic WebSocket fallback for restricted networks, paired with startup auto-connect, exponential-backoff reconnect, and isolated per-server credential storage. |
+| **Non-Intrusive Native Minimap Overlay** | Pure Win32 `UpdateLayeredWindow` click-through overlay (zero injection, zero memory reading) with 1.0x–12.0x zoom, 3 map frames (borderless circle / feathered square / vanilla sharp), 1.5s coordinate polling + 30FPS smoothing, Per-Monitor-V2 DPI scaling, and hotkeys (`F7` hide / `Alt+M` toggle / hold `G` instant hide). |
+| **Three-Tier Translation & ScrapBox-MT v6.0** | Built-in Rust glossary, color-prefix preservation, Cyrillic grid normalization, and Smart Context Gate across **Local Offline** (`v6.0 Lite+ 28L 1.59 GB` or `v6.0 Pro 34L 2.33 GB` with Full GPU / Balanced / iGPU Vulkan / CPU-Only + idle VRAM unload profiles), **DeepSeek API Smart Router**, and **Custom OpenAI-compatible API** (DPAPI-encrypted BYOK). |
+| **Squad Telemetry, 9-Sector Death Alerts & Player Charts** | Real-time tracking of teammate online/offline, 9-sector death locations, and AFK status (`!gj`) with ZH / EN / bilingual broadcasts, plus a revamped Player Lookup view with squad/clan roster, 5-axis charts, name history, and local wipe archives. |
+| **Built-in Instrument Player & Holographic Model Stage** | Ships with integrated `loopMIDI` virtual MIDI support and **75 curated songs** (track toggles, transpose, tempo), a 3D holographic model stage, a 6-step spotlight onboarding guide, and automatic **ZH / EN / RU** UI localization. |
 
 ---
 
 ## Quick Start
 
-1. Download **[ScrapBox-Setup-v0.4.0.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.4.0.exe)** (Windows 10 / 11 x64).
-2. Complete the setup wizard (models and user data reside under `%LOCALAPPDATA%\ScrapBox` and remain intact across updates).
-3. Sign in once via Steam OpenID, then click **Pair with Server** in-game to connect automatically. Optional offline translation weights can be deployed with one click under the **Models** tab.
+1. Download **[ScrapBox-Setup-v0.5.3.exe](https://github.com/jnie49964-dotcom/ScrapBox/releases/latest/download/ScrapBox-Setup-v0.5.3.exe)** (Windows 10 / 11 x64, `11.74 MB`).
+2. Complete the setup wizard (models, archives, and user data reside under `%LOCALAPPDATA%\ScrapBox` and remain intact across updates).
+3. Sign in once via Steam OpenID, then click **Pair with Server** in-game to connect automatically. Optional offline translation weights (`v6.0 Lite+` / `v6.0 Pro`) can be deployed with one click under the **Models** tab.
 
 **Installer Checksum (SHA-256)**
 ```text
-f255ec54fec9f78a6bdb42281a4feae55d1e2d080ff29ec20ec2ffaec7e48bdd  ScrapBox-Setup-v0.4.0.exe
+db33a824278c456c47233939679833eb716d69ed56f74eb9e26e2b6c2fee8265  ScrapBox-Setup-v0.5.3.exe
 ```
 
 ---

@@ -10,6 +10,7 @@ import type { I18nKey } from '../i18n';
 import type {
   BotConfig,
   BotStatusResponse,
+  BroadcastLang,
   LocalEngineStatus,
   RustPlusState,
   SendChannel,
@@ -40,6 +41,12 @@ const CHANNEL_OPTS: Array<{ value: SendChannel; label: string }> = [
   { value: 'auto', label: '自动跟随' },
 ];
 
+const BROADCAST_LANG_OPTS: Array<{ value: BroadcastLang; label: string }> = [
+  { value: 'zh+en', label: '中文 + 英文' },
+  { value: 'zh', label: '仅中文' },
+  { value: 'en', label: '仅英文' },
+];
+
 const CMD_PREFIXES = ['!', '/', '.', '#'];
 const MSG_PREFIX_PRESETS = [
   { label: '[SBX]', value: '[SBX]' },
@@ -66,8 +73,18 @@ const REPLY_CHANNEL_OPTS: Array<{ value: 'same' | SendChannel; label: string }> 
 ];
 
 function normalizeBotConfig(raw: BotConfig): BotConfig {
+  const broadcastLang: BroadcastLang =
+    raw.broadcastLang === 'zh' || raw.broadcastLang === 'en' || raw.broadcastLang === 'zh+en'
+      ? raw.broadcastLang
+      : 'zh+en';
   return {
     ...raw,
+    broadcastLang,
+    commands: {
+      ...raw.commands,
+      afkEnabled: raw.commands?.afkEnabled ?? true,
+      afkAlias: raw.commands?.afkAlias ?? 'gj',
+    },
     chatTranslate: {
       ...raw.chatTranslate,
       bidirectional: raw.chatTranslate?.bidirectional ?? true,
@@ -253,7 +270,7 @@ export function BotView({
     persistConfig({ ...config, chatTranslate: { ...config.chatTranslate, ...patch } }, immediate);
   };
 
-  const runTestSend = async (kind: 'server' | 'time' | 'team' | 'custom', msg?: string) => {
+  const runTestSend = async (kind: 'server' | 'time' | 'team' | 'afk' | 'custom', msg?: string) => {
     if (testBusy) return;
     if (!rustplus.connected) {
       onNotify('请先在 Rust+ 页面连接游戏服务器', 'warn');
@@ -298,7 +315,13 @@ export function BotView({
   }
 
   const p = config.commandPrefix || '!';
-  const previewLine = `${config.messagePrefix ? `${config.messagePrefix} ` : ''}队友已上线 · 位置 [M22]`;
+  const mpPrefix = config.messagePrefix ? `${config.messagePrefix} ` : '';
+  const previewLine =
+    config.broadcastLang === 'en'
+      ? `${mpPrefix}Kestrel died at [M14 NW](2012,1894)`
+      : config.broadcastLang === 'zh'
+        ? `${mpPrefix}队友 Kestrel 在 [M14 左上](2012,1894) 阵亡`
+        : `${mpPrefix}队友 Kestrel 阵亡 [M14 左上/NW](2012,1894) | Kestrel died at [M14 NW]`;
   const trEngineInfo = describeBotTranslateEngine(settings, engine, backendTranslateCfg);
 
   return (
@@ -377,6 +400,24 @@ export function BotView({
           </div>
 
           <div class="pref-block">
+            <span class="pref-label">播报语言（全指令与自动提醒生效）</span>
+            <Segmented
+              size="sm"
+              label="播报输出语言"
+              value={config.broadcastLang}
+              onChange={(broadcastLang: BroadcastLang) => patchRoot({ broadcastLang }, true)}
+              options={BROADCAST_LANG_OPTS}
+            />
+            <small class="muted">
+              {config.broadcastLang === 'zh+en'
+                ? '全部指令回复、阵亡坐标与事件播报均自动附带【中文 + 英文】双语'
+                : config.broadcastLang === 'en'
+                  ? '全部指令回复与自动提醒以纯英文发送，适合国际队/外服战队'
+                  : '全部指令回复与自动提醒以简体中文发送'}
+            </small>
+          </div>
+
+          <div class="pref-block">
             <span class="pref-label">
               指令触发前缀
               <small>例如 {p}{config.commands.serverAlias}</small>
@@ -450,6 +491,9 @@ export function BotView({
             </button>
             <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('team')}>
               发队友动态
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" disabled={!rustplus.connected || testBusy} onClick={() => runTestSend('afk')}>
+              发在线/挂机统计
             </button>
           </div>
           <form
@@ -542,7 +586,7 @@ export function BotView({
             <div class="bot-cmd-row">
               <div class="bot-cmd-meta">
                 <b>队友在线 / 死亡 / 挂机</b>
-                <small>一键总览在线人数、阵亡、挂机及队友位置网格</small>
+                <small>一键总览在线人数、阵亡精确格子与队友位置网格</small>
               </div>
               <div class="bot-cmd-ctrl">
                 <span class="bot-prefix-tag">{p}</span>
@@ -559,6 +603,30 @@ export function BotView({
                   class="switch"
                   checked={config.commands.teamEnabled}
                   onChange={(e) => patchCommands({ teamEnabled: (e.target as HTMLInputElement).checked }, true)}
+                />
+              </div>
+            </div>
+
+            <div class="bot-cmd-row">
+              <div class="bot-cmd-meta">
+                <b>在线玩家与挂机统计</b>
+                <small>回复战队/队伍当前在线人数、挂机人数与挂机成员名单（支持 <code>{p}gj</code> / <code>{p}afk</code>）</small>
+              </div>
+              <div class="bot-cmd-ctrl">
+                <span class="bot-prefix-tag">{p}</span>
+                <input
+                  type="text"
+                  class="input input-sm bot-alias-input"
+                  value={config.commands.afkAlias}
+                  onFocus={() => handleFieldFocus('afkAlias')}
+                  onBlur={handleFieldBlur}
+                  onInput={(e) => patchCommands({ afkAlias: (e.target as HTMLInputElement).value })}
+                />
+                <input
+                  type="checkbox"
+                  class="switch"
+                  checked={config.commands.afkEnabled}
+                  onChange={(e) => patchCommands({ afkEnabled: (e.target as HTMLInputElement).checked }, true)}
                 />
               </div>
             </div>
@@ -743,7 +811,7 @@ export function BotView({
               <label class="toggle-row">
                 <div>
                   <span>队友阵亡提醒</span>
-                  <small>检测到队友死亡立即播报阵亡格子</small>
+                  <small>立即播报阵亡格子、格内九宫方位（左上/中心等）与坐标</small>
                 </div>
                 <input
                   type="checkbox"
@@ -828,7 +896,7 @@ export function BotView({
           <div class="bot-log-empty">
             <p>
               <b>使用说明：</b> 底部「开启」代表启动本机 AI 翻译推理引擎待命；当您在<strong>已连接 Rust+ 的游戏内聊天栏</strong>发送如{' '}
-              <code>{p}{config.commands.serverAlias}</code>、<code>{p}{config.commands.teamAlias}</code>、<code>{p}{config.commands.translateAlias}</code>，或有队友动态变化 / 点击上方「立即发服况」时，ScrapBox 会往游戏发送并在这里记录每一步动态。
+              <code>{p}{config.commands.serverAlias}</code>、<code>{p}{config.commands.afkAlias}</code>、<code>{p}{config.commands.teamAlias}</code>、<code>{p}{config.commands.translateAlias}</code>，或有队友动态变化 / 点击上方「立即发服况」时，ScrapBox 会往游戏发送并在这里记录每一步动态。
             </p>
           </div>
         )}

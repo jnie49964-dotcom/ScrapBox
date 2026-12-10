@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_settings;
 mod game_watcher;
 mod local_engine;
+mod midi_player;
+mod minimap_overlay;
+mod owner_handoff;
 mod rustplus;
 mod rustplus_bot;
 mod rustplus_fcm;
@@ -10,8 +14,11 @@ mod server;
 mod steam;
 mod translator;
 
+use app_settings::{webview_args_for_render_mode, AppSettingsManager};
 use game_watcher::GameWatcher;
 use local_engine::{resolve_default_data_dir, LocalEngineManager};
+use midi_player::MidiPlayerManager;
+use minimap_overlay::MinimapManager;
 use rustplus::RustPlusManager;
 use rustplus_bot::{BotSignal, RustPlusBot};
 use rustplus_fcm::FcmPushManager;
@@ -26,6 +33,8 @@ use tao::window::{Icon, ResizeDirection, Theme, Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIcon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
 
 /// Mutex 防中毒锁获取扩展：即使其它线程曾发生 panic 也能恢复内部状态继续运行
 pub(crate) trait MutexExt<T> {
@@ -223,6 +232,7 @@ struct TrayLabels {
     nav_player: &'static str,
     nav_translate: &'static str,
     nav_bot: &'static str,
+    nav_instrument: &'static str,
     nav_models: &'static str,
     quit: &'static str,
 }
@@ -236,10 +246,11 @@ fn tray_labels(ui_lang: &str) -> TrayLabels {
             engine_start: "启动本机模型",
             engine_stop: "关闭本机模型",
             nav_rustplus: "打开 Rust+",
-            nav_player: "打开 查玩家",
+            nav_player: "打开 查询",
             nav_translate: "打开 翻译",
             nav_bot: "打开 战局播报",
-            nav_models: "打开 模型与云端升级",
+            nav_instrument: "打开 乐器演奏",
+            nav_models: "打开 模型",
             quit: "彻底退出 ScrapBox",
         },
         "ru" => TrayLabels {
@@ -252,6 +263,7 @@ fn tray_labels(ui_lang: &str) -> TrayLabels {
             nav_player: "Открыть поиск игрока",
             nav_translate: "Открыть перевод",
             nav_bot: "Открыть бот-оповещения",
+            nav_instrument: "Открыть инструменты",
             nav_models: "Открыть модели и облако",
             quit: "Выйти из ScrapBox",
         },
@@ -265,6 +277,7 @@ fn tray_labels(ui_lang: &str) -> TrayLabels {
             nav_player: "Open Player Lookup",
             nav_translate: "Open Translate",
             nav_bot: "Open Battle Bot",
+            nav_instrument: "Open Instruments",
             nav_models: "Open Models & Cloud",
             quit: "Quit ScrapBox",
         },
@@ -284,6 +297,7 @@ fn build_tray_menu(labels: &TrayLabels) -> Menu {
     let item_player = MenuItem::with_id("nav:player", labels.nav_player, true, None);
     let item_translate = MenuItem::with_id("nav:translate", labels.nav_translate, true, None);
     let item_bot = MenuItem::with_id("nav:bot", labels.nav_bot, true, None);
+    let item_instrument = MenuItem::with_id("nav:instrument", labels.nav_instrument, true, None);
     let item_models = MenuItem::with_id("nav:models", labels.nav_models, true, None);
     let sep3 = PredefinedMenuItem::separator();
     let item_quit = MenuItem::with_id("quit", labels.quit, true, None);
@@ -299,6 +313,7 @@ fn build_tray_menu(labels: &TrayLabels) -> Menu {
         &item_player,
         &item_translate,
         &item_bot,
+        &item_instrument,
         &item_models,
         &sep3,
         &item_quit,
@@ -316,9 +331,12 @@ fn main() {
 
     let http = rustplus_fcm::build_http_client();
 
+    let app_settings = AppSettingsManager::new();
+    let midi = MidiPlayerManager::new();
     let engine = LocalEngineManager::new(http.clone());
     let translator = TranslatorService::new(http.clone(), engine.clone());
     let rustplus = RustPlusManager::new();
+    rustplus.set_archive_manager(app_settings.clone());
     let watcher = GameWatcher::new();
     let fcm = FcmPushManager::new(http.clone(), rustplus.clone());
     fcm.spawn_background(&runtime);
@@ -326,7 +344,24 @@ fn main() {
     let (bot_tx, bot_rx) = tokio::sync::mpsc::unbounded_channel::<BotSignal>();
     rustplus.set_bot_sender(bot_tx);
     let bot = RustPlusBot::new(rustplus.clone(), translator.clone());
+    let handoff = owner_handoff::OwnerHandoffManager::new(
+        http.clone(),
+        engine.clone(),
+        rustplus.clone(),
+    );
+    bot.set_owner_handoff(handoff.clone());
+    {
+        let b = bot.clone();
+        handoff.set_log_hook(Arc::new(move |msg| b.push_system_log(msg)));
+    }
+    {
+        let h = handoff.clone();
+        engine.set_state_change_hook(Arc::new(move || h.notify_state_changed()));
+    }
+    handoff.spawn_background(&runtime);
     bot.spawn_background(&runtime, bot_rx);
+
+    let minimap = MinimapManager::new(rustplus.clone());
 
     let app_state = Arc::new(AppState {
         http,
@@ -336,6 +371,9 @@ fn main() {
         watcher: watcher.clone(),
         fcm: fcm.clone(),
         bot,
+        app_settings: app_settings.clone(),
+        midi: midi.clone(),
+        minimap: minimap.clone(),
     });
 
     // 启动后台定时任务：延迟 400ms 尝试启动自动连接，之后每 3 秒侦测游戏进程与日志，命中已记忆服务器时按需自动重连
@@ -364,6 +402,8 @@ fn main() {
     let start_url = format!("{local_origin}/");
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    // 在 EventLoop 完成 Per-Monitor-V2 DPI 感知初始化后再启动原生小地图线程，避免坐标缩放错位
+    minimap.spawn_background(&runtime);
     let tray_proxy = event_loop.create_proxy();
     let menu_proxy = event_loop.create_proxy();
     let ipc_proxy = event_loop.create_proxy();
@@ -428,7 +468,7 @@ fn main() {
     let mut web_context = WebContext::new(Some(webview_data_dir));
 
     let nav_origin = local_origin.clone();
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+    let mut wb = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&start_url)
         .with_background_color((21, 21, 20, 255))
         .with_initialization_script(
@@ -452,7 +492,14 @@ fn main() {
                 }
                 false
             }
-        })
+        });
+
+    #[cfg(windows)]
+    if let Some(browser_args) = webview_args_for_render_mode(app_settings.active_render_mode()) {
+        wb = wb.with_additional_browser_args(browser_args);
+    }
+
+    let webview = wb
         .build(&window)
         .expect("初始化 WebView2 内核失败（请确认系统已安装 Microsoft Edge WebView2 Runtime）");
 
@@ -497,7 +544,7 @@ fn main() {
                 s if s.starts_with("nav:") => {
                     let view = &s[4..];
                     show_and_focus_window(&window);
-                    if matches!(view, "rustplus" | "player" | "translate" | "bot" | "models") {
+                    if matches!(view, "rustplus" | "player" | "translate" | "bot" | "instrument" | "models") {
                         let script = format!(
                             "window.dispatchEvent(new CustomEvent('scrapbox:navigate', {{ detail: {{ view: '{view}' }} }}));"
                         );
@@ -506,6 +553,8 @@ fn main() {
                 }
                 "quit" => {
                     login_win = None;
+                    handoff.release_sync(&runtime);
+                    midi.stop_sync();
                     engine.stop_sync();
                     fcm.stop_sync();
                     rustplus.disconnect_sync();
@@ -532,9 +581,23 @@ fn main() {
                 "win:hide" | "win:hide-tray" => window.set_visible(false),
                 "win:quit" => {
                     login_win = None;
+                    handoff.release_sync(&runtime);
+                    midi.stop_sync();
                     engine.stop_sync();
                     fcm.stop_sync();
                     rustplus.disconnect_sync();
+                    *control_flow = ControlFlow::Exit;
+                }
+                "app:restart" => {
+                    login_win = None;
+                    handoff.release_sync(&runtime);
+                    midi.stop_sync();
+                    engine.stop_sync();
+                    fcm.stop_sync();
+                    rustplus.disconnect_sync();
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 "rustplus:open-login" => {
@@ -612,6 +675,7 @@ fn main() {
                     login_win = None;
                 } else if _tray_icon.is_none() {
                     login_win = None;
+                    handoff.release_sync(&runtime);
                     engine.stop_sync();
                     fcm.stop_sync();
                     rustplus.disconnect_sync();
@@ -624,6 +688,8 @@ fn main() {
                 }
             }
             Event::LoopDestroyed => {
+                minimap.shutdown();
+                handoff.release_sync(&runtime);
                 fcm.stop_sync();
                 rustplus.disconnect_sync();
                 engine.stop_sync();

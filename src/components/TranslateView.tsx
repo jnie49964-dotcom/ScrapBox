@@ -11,7 +11,7 @@ import {
   saveTranslateBackendConfig,
   testCustomApiConnection,
 } from '../api';
-import { CHANNEL_LABEL, LANG_LABEL, ROUTE_LABEL, SOURCE_LANG_LABEL, TIER_INFO, formatTime } from '../format';
+import { LANG_LABEL, SOURCE_LANG_LABEL, TIER_INFO } from '../format';
 import type { I18nKey } from '../i18n';
 import { DEFAULT_TRANSLATE_PREFS } from '../store';
 import type {
@@ -38,15 +38,6 @@ import { Segmented } from './Segmented';
 export type TranslationEntry = TranslateResult & { id: string; at: number; sent?: boolean; sentChannel?: SendChannel };
 type Notify = (msg: string, kind?: 'info' | 'success' | 'warn') => void;
 
-const SRC_LABEL: Record<string, string> = {
-  auto: '自动识别',
-  zh: '中文',
-  'zh-CN': '中文',
-  en: 'English',
-  ru: 'Русский',
-  ja: '日本語',
-  ko: '한국어',
-};
 const TARGET_LANGS = Object.keys(LANG_LABEL) as TargetLang[];
 const SOURCE_LANGS = Object.keys(SOURCE_LANG_LABEL) as SourceLang[];
 const CHANNEL_OPTIONS: Array<{ value: SendChannel; label: string }> = [
@@ -88,8 +79,6 @@ const CUSTOM_API_PRESETS: Array<{ label: string; baseUrl: string; model: string 
   { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat' },
   { label: '本机 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
 ];
-
-const PHRASES = ['门口有人蹲', '我被抄家了，快回来', '需要支援', '别开门', '一起去大油井', '我先下线了'];
 
 function formatUptime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '刚启动';
@@ -146,87 +135,23 @@ export function TranslateView(props: TranslateViewProps) {
   const {
     settings,
     engine,
-    connected,
-    clanName,
-    busy,
     translateError,
-    history,
     backendTranslateCfg,
-    inputRef,
     t,
-    onTranslate,
     onClearTranslateError,
-    onSend,
     onUpdateSettings,
     onBackendTranslateCfgChange,
     onDeployLocal,
     onToggleLocalEngine,
     onNotify,
   } = props;
-  const [text, setText] = useState('');
-  const [current, setCurrent] = useState<TranslationEntry | null>(null);
   const [swapSpin, setSwapSpin] = useState(0);
-  const [queueTick, setQueueTick] = useState(0);
-  const lastDir = useRef(`${settings.bidirectionalZhEn}:${settings.sourceLang}->${settings.targetLang}`);
-  const pendingTranslateRef = useRef<string | null>(null);
   const customApiCardRef = useRef<HTMLElement | null>(null);
   const customApiKeyInputRef = useRef<HTMLInputElement | null>(null);
 
   const focusCustomApi = () => {
     customApiCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     window.setTimeout(() => customApiKeyInputRef.current?.focus(), 220);
-  };
-
-  const run = async (t = text): Promise<TranslationEntry | null> => {
-    if (!t.trim() || busy) return null;
-    onClearTranslateError();
-    const res = await onTranslate(t);
-    if (res) setCurrent(res);
-    return res;
-  };
-
-  const queueTranslate = (nextText: string) => {
-    if (!nextText.trim()) return;
-    pendingTranslateRef.current = nextText;
-    setQueueTick((n) => n + 1);
-  };
-
-  // 消费待翻译队列：避免 busy 期间切方向或点击「反向回译」被静默丢弃
-  useEffect(() => {
-    if (busy) return;
-    const pending = pendingTranslateRef.current;
-    if (!pending || !pending.trim()) return;
-    pendingTranslateRef.current = null;
-    void run(pending);
-  }, [busy, queueTick, settings.sourceLang, settings.targetLang, settings.bidirectionalZhEn]);
-
-  // 切换源/目标语种或双向开关时，如果原文未变动则排队按新方向重译
-  useEffect(() => {
-    const dir = `${settings.bidirectionalZhEn}:${settings.sourceLang}->${settings.targetLang}`;
-    if (lastDir.current !== dir) {
-      lastDir.current = dir;
-      if (!pendingTranslateRef.current && current && text.trim() === current.sourceText) {
-        queueTranslate(current.sourceText);
-      }
-    }
-  }, [settings.bidirectionalZhEn, settings.sourceLang, settings.targetLang]);
-
-  const copy = async () => {
-    if (!current) return;
-    try {
-      await navigator.clipboard.writeText(current.translatedText);
-      onNotify('已复制，回游戏按 Enter 粘贴即可', 'success');
-    } catch {
-      onNotify(current.translatedText, 'info');
-    }
-  };
-
-  const send = async (ch = settings.sendChannel) => {
-    if (!current) return;
-    const used = await onSend(current, ch);
-    if (used) {
-      setCurrent({ ...current, sent: true, sentChannel: used });
-    }
   };
 
   const selectSourceLang = (l: SourceLang) => {
@@ -255,56 +180,21 @@ export function TranslateView(props: TranslateViewProps) {
 
   const swapDirection = () => {
     setSwapSpin((s) => s + 1);
-    const backText = current?.translatedText.trim() || '';
-
     if (settings.bidirectionalZhEn) {
-      if (backText) {
-        setText(backText);
-        queueTranslate(backText);
-      } else {
-        onUpdateSettings({ bidirectionalZhEn: false, sourceLang: 'en', targetLang: 'zh-CN' });
-      }
+      onUpdateSettings({ bidirectionalZhEn: false, sourceLang: 'en', targetLang: 'zh-CN' });
       return;
     }
-
     const curTarget = settings.targetLang;
-    const detected =
-      current?.sourceLang && current.sourceLang !== 'auto'
-        ? ((current.sourceLang === 'zh' ? 'zh-CN' : current.sourceLang) as TargetLang)
-        : null;
     const effectiveSource: TargetLang =
       settings.sourceLang !== 'auto'
         ? settings.sourceLang
-        : detected && TARGET_LANGS.includes(detected)
-          ? detected
-          : curTarget === 'zh-CN'
-            ? 'en'
-            : 'zh-CN';
+        : curTarget === 'zh-CN'
+          ? 'en'
+          : 'zh-CN';
     const nextSource: SourceLang = curTarget;
     const nextTarget: TargetLang = effectiveSource === curTarget ? (curTarget === 'zh-CN' ? 'en' : 'zh-CN') : effectiveSource;
-
-    if (backText) {
-      setText(backText);
-      queueTranslate(backText);
-    } else if (text.trim()) {
-      queueTranslate(text.trim());
-    }
     onUpdateSettings({ sourceLang: nextSource, targetLang: nextTarget });
   };
-
-  const sendBtnLabel =
-    settings.sendChannel === 'team'
-      ? t('tr.sendTeam')
-      : settings.sendChannel === 'clan'
-        ? t('tr.sendClan')
-        : t('tr.sendAuto');
-
-  const stale = current && text.trim() !== current.sourceText;
-  const hasZhInput = /[\u4e00-\u9fff]/.test(text);
-  const biPreviewDir = text.trim() ? (hasZhInput ? t('tr.biZhEn') : t('tr.biEnZh')) : t('tr.biBadge');
-  const sentForCurrentChannel = Boolean(
-    current?.sent && (settings.sendChannel === 'auto' || current.sentChannel === settings.sendChannel)
-  );
 
   return (
     <div class="page page-scroll">
@@ -347,7 +237,7 @@ export function TranslateView(props: TranslateViewProps) {
           <button
             type="button"
             class="lang-swap-btn"
-            title="互换翻译方向（有译文时同时填入反向译文）"
+            title="互换翻译方向"
             aria-label="互换源语言与目标语言"
             onClick={swapDirection}
           >
@@ -413,250 +303,46 @@ export function TranslateView(props: TranslateViewProps) {
         </div>
       </section>
 
-      <section class={`translator ${busy ? 'is-busy' : ''}`}>
-        <div class="tr-pane">
-          <div class="tr-head">
-            <span>
-              {settings.bidirectionalZhEn
-                ? text.trim()
-                  ? biPreviewDir
-                  : t('tr.biIdleHint')
-                : settings.sourceLang === 'auto'
-                  ? current && !stale
-                    ? `自动识别：${SRC_LABEL[current.sourceLang] ?? current.sourceLang}`
-                    : '自动识别源语言'
-                  : `指定源语种：${SOURCE_LANG_LABEL[settings.sourceLang]}`}
-            </span>
-            {text && (
-              <button
-                type="button"
-                class="icon-btn"
-                aria-label="清空"
-                onClick={() => {
-                  setText('');
-                  setCurrent(null);
-                  onClearTranslateError();
-                  inputRef?.current?.focus();
-                }}
-              >
-                <Icon name="close" size={15} />
+      {translateError && (
+        <div class="tr-error-card" role="alert">
+          <div class="tr-error-head">
+            <Icon name="alert" size={16} />
+            <b>翻译服务提醒</b>
+          </div>
+          <p>{translateError}</p>
+          <div class="row-actions">
+            {(translateError.includes('本机翻译模型') || translateError.includes('本地引擎')) &&
+              (!engine?.installed ? (
+                <button type="button" class="btn btn-primary btn-sm" onClick={onDeployLocal}>
+                  <Icon name="zap" size={13} />
+                  一键部署本机模型
+                </button>
+              ) : !engine.running ? (
+                <button type="button" class="btn btn-primary btn-sm" onClick={onToggleLocalEngine}>
+                  <Icon name="power" size={13} />
+                  开启本机模型
+                </button>
+              ) : null)}
+            {(translateError.includes('API Key') || translateError.includes('自定义 API')) && (
+              <button type="button" class="btn btn-primary btn-sm" onClick={focusCustomApi}>
+                <Icon name="wand" size={13} />
+                前往填写 API
               </button>
             )}
-          </div>
-          <textarea
-            ref={inputRef}
-            class="tr-input"
-            spellcheck={false}
-            value={text}
-            maxLength={256}
-            placeholder={t('tr.placeholder')}
-            aria-label="原文"
-            onInput={(e) => {
-              setText((e.target as HTMLTextAreaElement).value);
-              if (translateError) onClearTranslateError();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-                e.preventDefault();
-                if (e.ctrlKey || e.metaKey) {
-                  void run().then(async (entry) => {
-                    if (entry && connected) {
-                      const used = await onSend(entry, settings.sendChannel);
-                      if (used) {
-                        setCurrent({ ...entry, sent: true, sentChannel: used });
-                      }
-                    }
-                  });
-                } else {
-                  void run();
-                }
-              }
-            }}
-          />
-          <div class="tr-foot">
-            <span class="muted">{t('tr.footHint')}</span>
-            <span class="muted mono-num">{text.length}/256</span>
-            <button type="button" class="btn btn-primary" disabled={busy || !text.trim()} onClick={() => run()}>
-              {busy ? <span class="spinner" /> : <Icon name="translate" size={16} />}
-              {t('tr.btnTranslate')}
+            <button type="button" class="btn btn-ghost btn-sm" onClick={onClearTranslateError}>
+              关闭提示
             </button>
           </div>
         </div>
-
-        <div class="tr-pane tr-out">
-          <div class="tr-head">
-            <span class="tr-dir-badge">
-              {settings.bidirectionalZhEn ? (
-                <b>{biPreviewDir}</b>
-              ) : (
-                <>
-                  {SOURCE_LANG_LABEL[settings.sourceLang]} → <b>{LANG_LABEL[settings.targetLang]}</b>
-                </>
-              )}
-            </span>
-            {current && (
-              <button
-                type="button"
-                class="link-btn"
-                title="把这条译文填回左侧输入框并互换方向复核"
-                onClick={swapDirection}
-              >
-                {t('tr.btnBackTranslate')}
-              </button>
-            )}
-          </div>
-          <div class={`tr-result ${stale ? 'is-stale' : ''}`} aria-live="polite">
-            {translateError ? (
-              <div class="tr-error-card" role="alert">
-                <div class="tr-error-head">
-                  <Icon name="alert" size={16} />
-                  <b>翻译未完成</b>
-                </div>
-                <p>{translateError}</p>
-                <div class="row-actions">
-                  {(translateError.includes('本机翻译模型') || translateError.includes('本地引擎')) &&
-                    (!engine?.installed ? (
-                      <button type="button" class="btn btn-primary btn-sm" onClick={onDeployLocal}>
-                        <Icon name="zap" size={13} />
-                        一键部署本机模型
-                      </button>
-                    ) : !engine.running ? (
-                      <button type="button" class="btn btn-primary btn-sm" onClick={onToggleLocalEngine}>
-                        <Icon name="power" size={13} />
-                        开启本机模型
-                      </button>
-                    ) : null)}
-                  {(translateError.includes('API Key') || translateError.includes('自定义 API')) && (
-                    <button type="button" class="btn btn-primary btn-sm" onClick={focusCustomApi}>
-                      <Icon name="wand" size={13} />
-                      前往填写 API
-                    </button>
-                  )}
-                  {(translateError.includes('DS API') || translateError.includes('服务器云端翻译')) &&
-                    translateError.includes('关闭') && (
-                      <button
-                        type="button"
-                        class="btn btn-primary btn-sm"
-                        onClick={() => {
-                          onUpdateSettings({ translatePrefs: { ...settings.translatePrefs, cloudEnabled: true } });
-                          onClearTranslateError();
-                          onNotify('已重新开启 DS API 翻译', 'success');
-                        }}
-                      >
-                        <Icon name="power" size={13} />
-                        开启 DS API 翻译
-                      </button>
-                    )}
-                  <button type="button" class="btn btn-ghost btn-sm" onClick={() => run()}>
-                    <Icon name="refresh" size={13} />
-                    重试
-                  </button>
-                </div>
-              </div>
-            ) : current ? (
-              <p key={current.id} class="tr-text">
-                {current.translatedText}
-              </p>
-            ) : (
-              <p class="tr-placeholder">{t('tr.outPlaceholder')}</p>
-            )}
-          </div>
-          <div class="tr-foot">
-            {current ? (
-              <span class="tr-route">
-                {ROUTE_LABEL[current.route]} · {(current.latencyMs / 1000).toFixed(2)}s
-                {current.protectedEntities.length > 0 && (
-                  <span class="kept" title="这些内容按原样保留">
-                    保留 {current.protectedEntities.slice(0, 3).map((e) => <code key={e}>{e}</code>)}
-                  </span>
-                )}
-              </span>
-            ) : (
-              <span />
-            )}
-            <div class="row-actions">
-              <button type="button" class="btn btn-ghost" disabled={!current} onClick={copy}>
-                <Icon name="copy" size={15} />
-                {t('tr.btnCopy')}
-              </button>
-              <button
-                type="button"
-                class={`btn ${sentForCurrentChannel ? 'btn-done' : 'btn-primary'}`}
-                disabled={!current || !connected}
-                title={
-                  connected
-                    ? `发送到游戏「${CHANNEL_LABEL[settings.sendChannel]}」频道${clanName ? ` (${clanName})` : ''}`
-                    : '先在 Rust+ 页面连接游戏'
-                }
-                onClick={() => send(settings.sendChannel)}
-              >
-                <Icon name={sentForCurrentChannel ? 'check' : 'send'} size={15} />
-                {sentForCurrentChannel && current?.sentChannel
-                  ? `已发到${CHANNEL_LABEL[current.sentChannel]}`
-                  : sendBtnLabel}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <div class="phrases">
-        <span class="muted">{t('tr.phrases')}</span>
-        {PHRASES.map((p) => (
-          <button
-            type="button"
-            key={p}
-            class="chip"
-            disabled={busy}
-            onClick={() => {
-              setText(p);
-              run(p);
-            }}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
+      )}
 
       <div class="tr-cards-stack">
         <div class="grid-2 tr-cards-row">
-          <section class="card tr-card-equal">
-            <header class="card-head">
-              <h3>{t('tr.recentTitle')}</h3>
-              <span class="muted">{t('tr.recentHint')}</span>
-            </header>
-            {history.length ? (
-              <ul class="history">
-                {history.slice(0, 6).map((h) => (
-                  <li key={h.id}>
-                    <button
-                      type="button"
-                      class="history-row"
-                      onClick={() => {
-                        setText(h.sourceText);
-                        setCurrent(h);
-                      }}
-                    >
-                      <span class="history-src">{h.sourceText}</span>
-                      <span class="history-dst">{h.translatedText}</span>
-                      <span class="history-meta">
-                        {h.sent && <Icon name="send" size={12} />}
-                        {h.sentChannel ? CHANNEL_LABEL[h.sentChannel] : ''}
-                        {formatTime(h.at)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p class="muted empty-text">{t('tr.recentEmpty')}</p>
-            )}
-          </section>
           <EngineCard {...props} />
+          <ServerTranslateCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
         </div>
 
         <div class="grid-2 tr-cards-row">
-          <ServerTranslateCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
           <CustomApiCard
             settings={settings}
             backendCfg={backendTranslateCfg}
@@ -667,9 +353,8 @@ export function TranslateView(props: TranslateViewProps) {
             onBackendCfgChange={onBackendTranslateCfgChange}
             onNotify={onNotify}
           />
+          <TranslatePrefsCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
         </div>
-
-        <TranslatePrefsCard settings={settings} t={t} onUpdateSettings={onUpdateSettings} onNotify={onNotify} />
       </div>
     </div>
   );

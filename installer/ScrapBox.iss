@@ -2,12 +2,15 @@
 ; 仅打包单个自包含 ScrapBox.exe，升级或卸载均保留 %LOCALAPPDATA%\ScrapBox 下的模型与账号数据
 
 #define MyAppName "ScrapBox"
-#define MyAppVersion "0.4.0"
+#define MyAppVersion "0.5.3"
 #define MyAppPublisher "ScrapBox"
 #ifndef MyAppURL
   #define MyAppURL "https://api.scrapbox.example.com"
 #endif
 #define MyAppExeName "ScrapBox.exe"
+#ifndef MySourceExe
+  #define MySourceExe "..\ScrapBox.exe"
+#endif
 
 [Setup]
 AppId={{8F5E3A2D-4C1B-49A7-9E6F-2B8D41C7A301}
@@ -47,7 +50,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MySourceExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
